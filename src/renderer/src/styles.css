@@ -320,8 +320,115 @@ main {
   color: var(--warn);
 }
 
-.check-editor.disabled {
+.check-editor.disabled,
+.check-group.disabled {
   opacity: 0.6;
+}
+.check-group {
+  border-left: 3px solid var(--blue);
+}
+.group-children {
+  margin-left: 8px;
+  padding-left: 14px;
+  border-left: 1px dashed var(--border);
+}
+.group-children > .panel {
+  background: var(--panel-2);
+}
+.group-meta {
+  margin-bottom: 4px;
+}
+.group-badge {
+  background: #1d2a40;
+  color: var(--blue);
+}
+.twisty {
+  border: none;
+  background: none;
+  padding: 0 4px;
+  width: 22px;
+}
+.ref-row {
+  padding: 8px 16px;
+}
+.ref-row .check-editor-head {
+  margin-bottom: 0;
+}
+.ref-summary,
+.used-by {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 480px;
+}
+.add-menu {
+  position: relative;
+  margin-top: 12px;
+  display: inline-block;
+}
+.add-menu .menu {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0;
+  z-index: 10;
+  min-width: 240px;
+  max-height: 320px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 4px;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.4);
+}
+.add-menu .menu button {
+  border: none;
+  background: none;
+  text-align: left;
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+}
+.add-menu .menu button:hover:not(:disabled) {
+  background: var(--panel-2);
+}
+.menu-note {
+  padding: 5px 12px;
+}
+.program {
+  border-left: 3px solid var(--accent);
+}
+.program-badge {
+  background: #24381a;
+  color: #a6e07a;
+}
+.program-name {
+  color: #a6e07a;
+}
+.program-checks {
+  list-style: none;
+  margin: 10px 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.program-checks li {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 6px 10px;
+}
+input.grow {
+  flex: 1;
+  max-width: 480px;
+}
+.check.group .check-name {
+  font-weight: 600;
 }
 .check-editor-head {
   display: flex;

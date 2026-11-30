@@ -1,7 +1,8 @@
+import { deviceCores, type CheckSource } from '../shared/checkTree'
 import type {
   AppConfig,
-  CheckDef,
   CheckResult,
+  CoreCheck,
   ConnState,
   DeviceChecks,
   DeviceConfig,
@@ -24,13 +25,20 @@ function quotePath(p: string): string {
   return shellQuote(path)
 }
 
-export function buildCommand(check: CheckDef): string {
+const HASH_TOOLS = {
+  // cksum prints "CRC BYTES NAME"; keeping the byte count also catches size changes.
+  cksum: { tool: 'cksum', fields: '1,2' },
+  md5: { tool: 'md5sum', fields: '1' },
+  sha256: { tool: 'sha256sum', fields: '1' }
+} as const
+
+export function buildCommand(check: CoreCheck): string {
   if (check.type === 'checksum') {
-    const tool = check.algorithm === 'md5' ? 'md5sum' : 'sha256sum'
+    const { tool, fields } = HASH_TOOLS[check.algorithm ?? 'cksum']
     return [
       `p=${quotePath(check.path)}`,
-      `if [ -f "$p" ]; then ${tool} -- "$p" | cut -d' ' -f1`,
-      `elif [ -d "$p" ]; then cd "$p" && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 -r ${tool} -- | ${tool} | cut -d' ' -f1`,
+      `if [ -f "$p" ]; then ${tool} -- "$p" | cut -d' ' -f${fields}`,
+      `elif [ -d "$p" ]; then cd "$p" && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 -r ${tool} -- | ${tool} | cut -d' ' -f${fields}`,
       `else echo ${MISSING}; fi`
     ].join('; ')
   }
@@ -51,7 +59,7 @@ function measure(res: ExecResult): { actual?: string; missing?: boolean; error?:
   return { actual: value }
 }
 
-function judge(check: CheckDef, res: ExecResult): CheckResult {
+function judge(check: CoreCheck, res: ExecResult): CheckResult {
   const at = Date.now()
   const m = measure(res)
   if (m.error) return { checkId: check.id, state: 'error', message: m.error, at }
@@ -84,13 +92,9 @@ function judge(check: CheckDef, res: ExecResult): CheckResult {
   }
 }
 
-export function appliesTo(check: CheckDef, device: DeviceConfig): boolean {
-  return check.enabled && (check.groups.length === 0 || (!!device.group && check.groups.includes(device.group)))
-}
-
 /** Runs checks only on request; nothing is scheduled. */
 export class CheckRunner {
-  private checks: CheckDef[] = []
+  private source: CheckSource = { checks: [], programs: [] }
   private devices: DeviceConfig[] = []
   private results = new Map<string, DeviceChecks>()
   private running = new Set<string>()
@@ -103,7 +107,7 @@ export class CheckRunner {
 
   /** Drops results for removed devices and checks that no longer apply; does not run anything. */
   configure(config: AppConfig): void {
-    this.checks = config.checks
+    this.source = { checks: config.checks, programs: config.programs }
     this.devices = config.devices
     const ids = new Set(config.devices.map((d) => d.id))
     for (const id of this.results.keys()) if (!ids.has(id)) this.results.delete(id)
@@ -130,7 +134,7 @@ export class CheckRunner {
   async runDevice(deviceId: string): Promise<void> {
     const device = this.devices.find((d) => d.id === deviceId)
     if (!device || this.running.has(deviceId)) return
-    const checks = this.checks.filter((c) => appliesTo(c, device))
+    const checks = deviceCores(this.source, device)
     if (this.states.get(deviceId) !== 'online') {
       const at = Date.now()
       this.publish(
@@ -161,14 +165,14 @@ export class CheckRunner {
     }
   }
 
-  async probe(deviceId: string, check: CheckDef): Promise<ProbeResult> {
+  async probe(deviceId: string, check: CoreCheck): Promise<ProbeResult> {
     const m = measure(await this.exec(deviceId, buildCommand(check), !!check.sudo, CHECK_TIMEOUT_MS))
     if (m.missing) return { error: check.type === 'fileCount' ? 'Directory not found' : 'Path not found' }
     return m.error ? { error: m.error } : { actual: m.actual }
   }
 
   private publishIdle(device: DeviceConfig): void {
-    const ids = new Set(this.checks.filter((c) => appliesTo(c, device)).map((c) => c.id))
+    const ids = new Set(deviceCores(this.source, device).map((c) => c.id))
     const current = this.results.get(device.id)
     this.publish(device.id, (current?.results ?? []).filter((r) => ids.has(r.checkId)), current?.lastRun)
   }

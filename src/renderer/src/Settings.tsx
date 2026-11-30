@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import type { AppConfig, CustomButton, DeviceConfig } from '../../shared/types'
+import type { AppConfig, CustomButton, DeviceConfig, Program } from '../../shared/types'
 import { api } from './api'
 
 interface Props {
@@ -19,6 +19,7 @@ export default function Settings({ config, onSave }: Props): React.JSX.Element {
   const [message, setMessage] = useState<{ kind: 'ok' | 'error'; text: string } | null>(null)
   const [bulkText, setBulkText] = useState('')
   const [bulkGroup, setBulkGroup] = useState('')
+  const [bulkProgram, setBulkProgram] = useState('')
 
   useEffect(() => setDraft(config), [config])
 
@@ -50,7 +51,7 @@ export default function Settings({ config, onSave }: Props): React.JSX.Element {
     for (const line of bulkText.split(/\r?\n/)) {
       const [name, host, username, port] = line.split(',').map((s) => s.trim())
       if (!name || !host) continue
-      added.push(newDevice({ name, host, username: username ?? '', port: Number(port) || 22, group: bulkGroup || undefined }))
+      added.push(newDevice({ name, host, username: username ?? '', port: Number(port) || 22, group: bulkGroup || undefined, programId: bulkProgram || undefined }))
     }
     setDraft((d) => ({ ...d, devices: [...d.devices, ...added] }))
     setBulkText('')
@@ -147,6 +148,7 @@ export default function Settings({ config, onSave }: Props): React.JSX.Element {
               <th>Port</th>
               <th>User</th>
               <th>Group</th>
+              <th>Program</th>
               <th>Login</th>
               <th>Password / key file</th>
               <th />
@@ -180,6 +182,13 @@ export default function Settings({ config, onSave }: Props): React.JSX.Element {
                   <input
                     value={d.group ?? ''}
                     onChange={(e) => setDevice(d.id, { group: e.target.value || undefined })}
+                  />
+                </td>
+                <td>
+                  <ProgramSelect
+                    programs={draft.programs}
+                    value={d.programId}
+                    onChange={(programId) => setDevice(d.id, { programId })}
                   />
                 </td>
                 <td>
@@ -246,6 +255,11 @@ export default function Settings({ config, onSave }: Props): React.JSX.Element {
           />
           <div className="row">
             <input placeholder="Group (optional)" value={bulkGroup} onChange={(e) => setBulkGroup(e.target.value)} />
+            <ProgramSelect
+              programs={draft.programs}
+              value={bulkProgram || undefined}
+              onChange={(id) => setBulkProgram(id ?? '')}
+            />
             <button className="primary" disabled={!bulkText.trim()} onClick={addBulk}>
               Add lines
             </button>
@@ -346,6 +360,24 @@ export default function Settings({ config, onSave }: Props): React.JSX.Element {
 
       <ChangeMasterPassword />
     </div>
+  )
+}
+
+function ProgramSelect(props: {
+  programs: Program[]
+  value?: string
+  onChange(programId: string | undefined): void
+}): React.JSX.Element {
+  const { programs, value, onChange } = props
+  return (
+    <select value={value ?? ''} onChange={(e) => onChange(e.target.value || undefined)}>
+      <option value="">{programs.length === 0 ? 'No programs defined' : 'No program'}</option>
+      {programs.map((p) => (
+        <option key={p.id} value={p.id}>
+          {p.name}
+        </option>
+      ))}
+    </select>
   )
 }
 

@@ -1,14 +1,15 @@
 import { useRef, useState } from 'react'
-import type { CheckDef, CustomButton, DeviceChecks, DeviceConfig, DeviceStatus, ExecResult } from '../../shared/types'
+import { deviceCores, programOf, type CheckSource } from '../../shared/checkTree'
+import type { CustomButton, DeviceChecks, DeviceConfig, DeviceStatus, ExecResult } from '../../shared/types'
 import { api, formatUptime, stateLabel } from './api'
-import CheckList, { applicableChecks, summaryText } from './CheckList'
+import CheckList, { summaryText } from './CheckList'
 import Terminal, { type TerminalHandle } from './Terminal'
 
 interface Props {
   device: DeviceConfig
   status?: DeviceStatus
   buttons: CustomButton[]
-  checks: CheckDef[]
+  source: CheckSource
   checkResults?: DeviceChecks
   onBack(): void
 }
@@ -22,9 +23,10 @@ interface LogEntry {
 }
 
 export default function DeviceView(props: Props): React.JSX.Element {
-  const { device, status, buttons, checks, checkResults, onBack } = props
+  const { device, status, buttons, source, checkResults, onBack } = props
   const terminal = useRef<TerminalHandle>(null)
-  const myChecks = applicableChecks(checks, device)
+  const program = programOf(source, device)
+  const hasChecks = deviceCores(source, device).length > 0
   const checking = checkResults?.results.some((r) => r.state === 'running') ?? false
   const [log, setLog] = useState<LogEntry[]>([])
   const [adhoc, setAdhoc] = useState('')
@@ -52,7 +54,8 @@ export default function DeviceView(props: Props): React.JSX.Element {
         <button onClick={onBack}>← Back</button>
         <div>
           <div className="name">
-            {device.name} <span className={`badge ${status?.state ?? 'offline'}`}>{stateLabel(status)}</span>
+            {device.name} <span className={`badge ${status?.state ?? 'offline'}`}>{stateLabel(status)}</span>{' '}
+            <span className={`small ${program ? 'program-name' : 'muted'}`}>{program ? program.name : 'No program'}</span>
           </div>
           <div className="muted small">
             {device.username}@{device.host}:{device.port}
@@ -86,17 +89,17 @@ export default function DeviceView(props: Props): React.JSX.Element {
           <section>
             <div className="log-head">
               <h4>
-                Checks <span className="muted small">{summaryText(myChecks, checkResults)}</span>
+                Checks <span className="muted small">{summaryText(source, device, checkResults)}</span>
               </h4>
               <button
                 className="primary"
-                disabled={!online || checking || myChecks.length === 0}
+                disabled={!online || checking || !hasChecks}
                 onClick={() => void api.runChecks(device.id)}
               >
                 {checking ? 'Checking…' : 'Run checks'}
               </button>
             </div>
-            <CheckList checks={myChecks} results={checkResults} />
+            <CheckList source={source} device={device} results={checkResults} mode="full" />
           </section>
 
           <section>

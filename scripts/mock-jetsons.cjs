@@ -38,9 +38,12 @@ function statusOutput(i, state) {
 function respond(cmd, i) {
   const target = cmd.match(/^[pd]='([^']*)'/)?.[1]
   if (target !== undefined && target.includes('missing')) return '@@MISSING\n'
-  if (/sha256sum|md5sum/.test(cmd) && target !== undefined) {
+  if (/sha256sum|md5sum|cksum/.test(cmd) && target !== undefined) {
     const algo = cmd.includes('md5sum') ? 'md5' : 'sha256'
-    return require('crypto').createHash(algo).update(target + (i === 2 ? '-modified' : '')).digest('hex') + '\n'
+    const hash = require('crypto').createHash(algo).update(target + (i === 2 ? '-modified' : '')).digest('hex')
+    // cksum prints "CRC BYTES"; fake both from the hash.
+    if (cmd.includes('cksum')) return `${parseInt(hash.slice(0, 8), 16)} ${parseInt(hash.slice(8, 12), 16)}\n`
+    return hash + '\n'
   }
   if (cmd.includes('-printf .') && target !== undefined) return `${i === 1 ? 9 : 12}\n`
   if (cmd.includes('@@HOST')) return null

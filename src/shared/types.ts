@@ -15,6 +15,7 @@ export interface DeviceConfig {
   /** Read-only for the renderer: whether a custom password is stored in the vault. */
   hasPassword?: boolean
   group?: string
+  programId?: string
 }
 
 export type ButtonTarget = 'exec' | 'terminal'
@@ -30,19 +31,20 @@ export interface CustomButton {
   sudo?: boolean
 }
 
-export type CheckType = 'checksum' | 'fileCount'
-export type HashAlgorithm = 'md5' | 'sha256'
+export type CoreType = 'checksum' | 'fileCount'
+/** cksum: POSIX CRC32 plus byte count, built into Ubuntu and the cheapest to compute. */
+export type HashAlgorithm = 'cksum' | 'md5' | 'sha256'
 export type CountOperator = 'eq' | 'gte' | 'lte'
 
-export interface CheckDef {
+/** Something actually measured on the device. Lives inside exactly one check. */
+export interface CoreCheck {
+  kind: 'core'
   id: string
+  /** Optional; the UI falls back to the type and path. */
   name: string
-  type: CheckType
+  type: CoreType
   /** checksum: a file, or a directory (hash over all files inside). fileCount: a directory. */
   path: string
-  enabled: boolean
-  /** Only run on devices in these groups; empty means all devices. */
-  groups: string[]
   /** Run as root with the device's stored password, for files the login user can't read. */
   sudo?: boolean
   algorithm?: HashAlgorithm
@@ -52,6 +54,30 @@ export interface CheckDef {
   recursive?: boolean
   operator?: CountOperator
   expectedCount?: number
+}
+
+/** Includes another check, by id, so it can be shared between checks. */
+export interface CheckRef {
+  kind: 'ref'
+  id: string
+  checkId: string
+}
+
+export type CheckPart = CoreCheck | CheckRef
+
+/** A named check made of core checks and other checks. Passes when everything inside passes. */
+export interface Check {
+  id: string
+  name: string
+  items: CheckPart[]
+}
+
+/** What is installed on a device; running checks on the device runs its program's checks. */
+export interface Program {
+  id: string
+  name: string
+  description?: string
+  checkIds: string[]
 }
 
 export type CheckState = 'pass' | 'fail' | 'error' | 'running'
@@ -77,7 +103,8 @@ export interface ProbeResult {
 
 export interface AppConfig {
   pollIntervalMs: number
-  checks: CheckDef[]
+  checks: Check[]
+  programs: Program[]
   defaultUsername: string
   /** Write-only from the renderer: set to change the default password, omit to keep it. */
   defaultPassword?: string
@@ -135,10 +162,10 @@ export interface JetsonApi {
   exec(deviceId: string, command: string, sudo?: boolean): Promise<ExecResult>
   getCheckResults(): Promise<DeviceChecks[]>
   onCheckResults(cb: (checks: DeviceChecks) => void): () => void
-  /** Runs checks now on one device, or on every online device when omitted. */
+  /** Runs the program's checks now on one device, or on every device when omitted. */
   runChecks(deviceId?: string): Promise<void>
-  /** Measures a check's current value on a device without judging it, to capture the expected value. */
-  probeCheck(deviceId: string, check: CheckDef): Promise<ProbeResult>
+  /** Measures a core check's current value on a device without judging it, to capture the expected value. */
+  probeCheck(deviceId: string, check: CoreCheck): Promise<ProbeResult>
   reconnect(deviceId: string): Promise<void>
   forgetHostKey(deviceId: string): Promise<void>
   openShell(deviceId: string, cols: number, rows: number): Promise<string>
@@ -149,4 +176,8 @@ export interface JetsonApi {
   onShellExit(cb: (sessionId: string, reason: string) => void): () => void
   openConfigFolder(): Promise<void>
   pickKeyFile(): Promise<string | null>
+  /** Shows a save dialog and writes the text. Returns false if cancelled. */
+  saveJsonFile(defaultName: string, content: string): Promise<boolean>
+  /** Shows an open dialog and returns the file's text, or null if cancelled. */
+  openJsonFile(): Promise<string | null>
 }

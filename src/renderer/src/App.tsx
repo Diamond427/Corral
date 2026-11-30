@@ -5,9 +5,15 @@ import ChecksPage from './ChecksPage'
 import Dashboard from './Dashboard'
 import DeviceView from './DeviceView'
 import LockScreen from './LockScreen'
+import ProgramsPage from './ProgramsPage'
 import Settings from './Settings'
 
-type View = { kind: 'dashboard' } | { kind: 'device'; id: string } | { kind: 'checks' } | { kind: 'settings' }
+type View =
+  | { kind: 'dashboard' }
+  | { kind: 'device'; id: string }
+  | { kind: 'programs' }
+  | { kind: 'checks' }
+  | { kind: 'settings' }
 
 export default function App(): React.JSX.Element {
   const [vault, setVault] = useState<VaultState | null>(null)
@@ -67,6 +73,9 @@ export default function App(): React.JSX.Element {
           >
             Dashboard
           </button>
+          <button className={view.kind === 'programs' ? 'active' : ''} onClick={() => setView({ kind: 'programs' })}>
+            Programs
+          </button>
           <button className={view.kind === 'checks' ? 'active' : ''} onClick={() => setView({ kind: 'checks' })}>
             Checks
           </button>
@@ -85,13 +94,16 @@ export default function App(): React.JSX.Element {
       </header>
       <main>
         {view.kind === 'settings' && <Settings config={config} onSave={save} />}
+        {view.kind === 'programs' && (
+          <ProgramsPage config={config} onSave={save} onChecks={() => setView({ kind: 'checks' })} />
+        )}
         {view.kind === 'checks' && <ChecksPage config={config} statuses={statuses} onSave={save} />}
         {view.kind === 'dashboard' && (
           <Dashboard
             config={config}
             statuses={statuses}
             checkResults={checkResults}
-            onChecks={() => setView({ kind: 'checks' })}
+            onPrograms={() => setView({ kind: 'programs' })}
             onOpen={(id) => setView({ kind: 'device', id })}
             onSettings={() => setView({ kind: 'settings' })}
           />
@@ -102,7 +114,7 @@ export default function App(): React.JSX.Element {
             device={{ ...device, username: device.username || config.defaultUsername }}
             status={statuses[device.id]}
             buttons={config.buttons}
-            checks={config.checks}
+            source={config}
             checkResults={checkResults[device.id]}
             onBack={() => setView({ kind: 'dashboard' })}
           />

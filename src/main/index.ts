@@ -1,6 +1,7 @@
 import { app, BrowserWindow, dialog, ipcMain, shell, type WebContents } from 'electron'
+import fs from 'node:fs'
 import path from 'node:path'
-import type { AppConfig, CheckDef, DeviceStatus, VaultState } from '../shared/types'
+import type { AppConfig, CoreCheck, DeviceStatus, VaultState } from '../shared/types'
 import { CheckRunner } from './checks'
 import { getPublicConfig, loadConfig, saveConfig } from './config'
 import { DeviceManager, type ShellSink } from './devices'
@@ -119,7 +120,7 @@ function registerIpc(): void {
     requireUnlocked()
     return id ? checks.runDevice(id) : checks.runAll()
   })
-  ipcMain.handle('checks:probe', (_e, id: string, check: CheckDef) => {
+  ipcMain.handle('checks:probe', (_e, id: string, check: CoreCheck) => {
     requireUnlocked()
     return checks.probe(id, check)
   })
@@ -144,6 +145,25 @@ function registerIpc(): void {
   ipcMain.on('shell:close', (_e, sid: string) => manager.closeShell(sid))
 
   ipcMain.handle('app:openConfigFolder', () => shell.openPath(configDir()))
+  ipcMain.handle('app:saveJson', async (_e, defaultName: string, content: string) => {
+    const res = await dialog.showSaveDialog(mainWindow!, {
+      title: 'Export checks',
+      defaultPath: path.join(app.getPath('documents'), defaultName.replace(/[\\/:*?"<>|]/g, '_')),
+      filters: [{ name: 'JSON', extensions: ['json'] }]
+    })
+    if (res.canceled || !res.filePath) return false
+    fs.writeFileSync(res.filePath, content, 'utf-8')
+    return true
+  })
+  ipcMain.handle('app:openJson', async () => {
+    const res = await dialog.showOpenDialog(mainWindow!, {
+      title: 'Import checks',
+      defaultPath: app.getPath('documents'),
+      filters: [{ name: 'JSON', extensions: ['json'] }],
+      properties: ['openFile']
+    })
+    return res.canceled ? null : fs.readFileSync(res.filePaths[0], 'utf-8')
+  })
   ipcMain.handle('app:pickKeyFile', async () => {
     const res = await dialog.showOpenDialog(mainWindow!, {
       title: 'Select SSH private key',
@@ -163,7 +183,16 @@ if (!app.requestSingleInstanceLock()) {
   })
 
   void app.whenReady().then(() => {
-    loadConfig()
+    try {
+      loadConfig()
+    } catch (err) {
+      dialog.showErrorBox(
+        'Cannot read settings',
+        `${path.join(configDir(), 'config.json')} is not valid JSON:\n\n${(err as Error).message}\n\nFix or remove the file, then start the app again.`
+      )
+      app.quit()
+      return
+    }
     registerIpc()
     createWindow()
   })

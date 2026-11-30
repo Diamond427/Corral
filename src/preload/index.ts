@@ -32,7 +32,9 @@ const api: JetsonApi = {
   onShellData: (cb) => subscribe<[string, string]>('shell:data', cb),
   onShellExit: (cb) => subscribe<[string, string]>('shell:exit', cb),
   openConfigFolder: () => ipcRenderer.invoke('app:openConfigFolder'),
-  pickKeyFile: () => ipcRenderer.invoke('app:pickKeyFile')
+  pickKeyFile: () => ipcRenderer.invoke('app:pickKeyFile'),
+  saveJsonFile: (name, content) => ipcRenderer.invoke('app:saveJson', name, content),
+  openJsonFile: () => ipcRenderer.invoke('app:openJson')
 }
 
 contextBridge.exposeInMainWorld('api', api)
