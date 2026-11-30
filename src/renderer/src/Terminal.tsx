@@ -1,0 +1,133 @@
+import { useEffect, useImperativeHandle, useRef, useState, type Ref } from 'react'
+import { Terminal as XTerm } from '@xterm/xterm'
+import { FitAddon } from '@xterm/addon-fit'
+import { api } from './api'
+
+export interface TerminalHandle {
+  /** Types a command into the shell and presses Enter. Returns false if no session is open. */
+  run(command: string): boolean
+}
+
+interface Props {
+  deviceId: string
+  online: boolean
+  ref?: Ref<TerminalHandle>
+}
+
+type SessionState = { kind: 'opening' } | { kind: 'open' } | { kind: 'closed'; reason: string }
+
+export default function Terminal({ deviceId, online, ref }: Props): React.JSX.Element {
+  const containerRef = useRef<HTMLDivElement>(null)
+  const termRef = useRef<XTerm | null>(null)
+  const fitRef = useRef<FitAddon | null>(null)
+  const sessionRef = useRef<string | null>(null)
+  const [session, setSession] = useState<SessionState>({ kind: 'opening' })
+  const [attempt, setAttempt] = useState(0)
+
+  useImperativeHandle(ref, () => ({
+    run(command) {
+      const sid = sessionRef.current
+      if (!sid) return false
+      api.writeShell(sid, command + '\r')
+      termRef.current?.focus()
+      return true
+    }
+  }))
+
+  useEffect(() => {
+    const term = new XTerm({
+      fontFamily: '"Cascadia Mono", Consolas, "Courier New", monospace',
+      fontSize: 13,
+      cursorBlink: true,
+      scrollback: 10000,
+      theme: { background: '#0b0d10', foreground: '#d7dae0', selectionBackground: '#3a4252' }
+    })
+    const fit = new FitAddon()
+    term.loadAddon(fit)
+    term.open(containerRef.current!)
+    fit.fit()
+    termRef.current = term
+    fitRef.current = fit
+
+    term.attachCustomKeyEventHandler((e) => {
+      if (e.type !== 'keydown' || !e.ctrlKey || !e.shiftKey) return true
+      if (e.code === 'KeyC') {
+        const text = term.getSelection()
+        if (text) void navigator.clipboard.writeText(text)
+        return false
+      }
+      if (e.code === 'KeyV') {
+        void navigator.clipboard.readText().then((text) => sessionRef.current && api.writeShell(sessionRef.current, text))
+        return false
+      }
+      return true
+    })
+    const input = term.onData((d) => sessionRef.current && api.writeShell(sessionRef.current, d))
+
+    const offData = api.onShellData((sid, data) => sid === sessionRef.current && term.write(data))
+    const offExit = api.onShellExit((sid, reason) => {
+      if (sid !== sessionRef.current) return
+      sessionRef.current = null
+      term.write(`\r\n\x1b[33m[${reason}]\x1b[0m\r\n`)
+      setSession({ kind: 'closed', reason })
+    })
+
+    const observer = new ResizeObserver(() => {
+      fit.fit()
+      if (sessionRef.current) api.resizeShell(sessionRef.current, term.cols, term.rows)
+    })
+    observer.observe(containerRef.current!)
+
+    return () => {
+      observer.disconnect()
+      offData()
+      offExit()
+      input.dispose()
+      term.dispose()
+      termRef.current = null
+    }
+  }, [])
+
+  useEffect(() => {
+    if (!online) return
+    const term = termRef.current!
+    let cancelled = false
+    setSession({ kind: 'opening' })
+    fitRef.current?.fit()
+    api
+      .openShell(deviceId, term.cols, term.rows)
+      .then((sid) => {
+        if (cancelled) return api.closeShell(sid)
+        sessionRef.current = sid
+        setSession({ kind: 'open' })
+        term.focus()
+      })
+      .catch((err: Error) => {
+        if (cancelled) return
+        term.write(`\r\n\x1b[31m[Could not open shell: ${err.message}]\x1b[0m\r\n`)
+        setSession({ kind: 'closed', reason: 'Open failed' })
+      })
+    return () => {
+      cancelled = true
+      if (sessionRef.current) {
+        api.closeShell(sessionRef.current)
+        sessionRef.current = null
+      }
+    }
+  }, [deviceId, online, attempt])
+
+  return (
+    <div className="terminal-wrap">
+      <div className="terminal" ref={containerRef} />
+      {!online && <div className="terminal-overlay">Device not connected — the terminal reopens when it is back</div>}
+      {online && session.kind === 'closed' && (
+        <div className="terminal-overlay">
+          <span>{session.reason}</span>
+          <button className="primary" onClick={() => setAttempt((a) => a + 1)}>
+            Open new session
+          </button>
+        </div>
+      )}
+    </div>
+  )
+}

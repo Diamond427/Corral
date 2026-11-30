@@ -1,0 +1,19 @@
+appId: com.jetsonmanager.app
+productName: Jetson Manager
+directories:
+  output: release
+files:
+  - out/**
+  - package.json
+# ssh2's native addons are optional (it falls back to pure JS), so skip rebuilding them; no build tools needed.
+npmRebuild: false
+win:
+  target:
+    - nsis
+    - portable
+nsis:
+  oneClick: false
+  allowToChangeInstallationDirectory: true
+  artifactName: ${productName}-${version}-setup.${ext}
+portable:
+  artifactName: ${productName}-${version}-portable.${ext}
