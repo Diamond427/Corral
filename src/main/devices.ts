@@ -1,7 +1,7 @@
 import fs from 'node:fs'
 import net from 'node:net'
 import { randomUUID } from 'node:crypto'
-import { Client, type ClientChannel, type ConnectConfig } from 'ssh2'
+import { Client, type ClientChannel, type ConnectConfig, type SFTPWrapper } from 'ssh2'
 import type { AppConfig, DeviceConfig, DeviceStatus, ExecResult } from '../shared/types'
 import { getDevicePassword } from './config'
 import { forgetHostKey, verifyHostKey } from './knownHosts'
@@ -256,6 +256,25 @@ class DeviceConnection {
     }
   }
 
+  /** Opens an SFTP channel for the duration of `fn`. */
+  async withSftp<T>(fn: (sftp: SFTPWrapper) => Promise<T>): Promise<T> {
+    if (this.status.state !== 'online') throw new Error('Device is not reachable')
+    this.acquire()
+    try {
+      const client = await this.session()
+      const sftp = await new Promise<SFTPWrapper>((resolve, reject) =>
+        client.sftp((err, s) => (err ? reject(err) : resolve(s)))
+      )
+      try {
+        return await fn(sftp)
+      } finally {
+        sftp.end()
+      }
+    } finally {
+      this.release()
+    }
+  }
+
   async openShell(cols: number, rows: number): Promise<ClientChannel> {
     if (this.status.state !== 'online') throw new Error('Device is not reachable')
     this.acquire()
@@ -308,6 +327,12 @@ export class DeviceManager {
     const conn = this.devices.get(deviceId)
     if (!conn) return Promise.resolve(failed('Unknown device'))
     return sudo ? conn.execAsRoot(command, timeoutMs) : conn.exec(command, timeoutMs)
+  }
+
+  withSftp<T>(deviceId: string, fn: (sftp: SFTPWrapper) => Promise<T>): Promise<T> {
+    const conn = this.devices.get(deviceId)
+    if (!conn) return Promise.reject(new Error('Unknown device'))
+    return conn.withSftp(fn)
   }
 
   forgetHostKey(deviceId: string): void {

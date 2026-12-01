@@ -1,15 +1,45 @@
-import type { AppConfig, Check, CheckGroup, CheckPart, CheckResult, CheckState, CoreCheck, CoreType, DeviceConfig, Program } from './types'
+import type {
+  Action,
+  AppConfig,
+  Check,
+  CheckGroup,
+  CheckPart,
+  CheckResult,
+  CheckState,
+  CoreCheck,
+  CoreType,
+  CountOperator,
+  DeviceConfig,
+  Program,
+  SizeUnit
+} from './types'
 
 export type CheckSource = Pick<AppConfig, 'checks' | 'programs'>
 export type CheckIndex = Map<string, Check>
 
-const newId = (): string => crypto.randomUUID()
+export const newId = (): string => crypto.randomUUID()
 
 export const indexChecks = (checks: Check[]): CheckIndex => new Map(checks.map((c) => [c.id, c]))
 
+export const CORE_LABEL: Record<CoreType, string> = { checksum: 'Checksum', fileCount: 'File count', fileSize: 'File size' }
+
 export function coreLabel(core: CoreCheck): string {
   if (core.name.trim()) return core.name
-  return `${core.type === 'checksum' ? 'Checksum' : 'File count'} ${core.path || '(no path)'}`
+  return `${CORE_LABEL[core.type]} ${core.path || '(no path)'}`
+}
+
+export const SIZE_UNITS: Record<SizeUnit, number> = { B: 1, KiB: 1024, MiB: 1024 ** 2, GiB: 1024 ** 3 }
+export const OPERATOR_SIGN: Record<CountOperator, string> = { eq: '=', gte: '≥', lte: '≤' }
+
+export function expectedBytes(core: CoreCheck): number | undefined {
+  if (core.expectedSize === undefined) return undefined
+  return Math.round(core.expectedSize * SIZE_UNITS[core.sizeUnit ?? 'B'])
+}
+
+export function formatBytes(bytes: number): string {
+  const units = Object.entries(SIZE_UNITS).reverse()
+  const [unit, size] = units.find(([, size]) => bytes >= size) ?? ['B', 1]
+  return unit === 'B' ? `${bytes} B` : `${Number((bytes / size).toFixed(2))} ${unit}`
 }
 
 export interface Leaf {
@@ -78,22 +108,27 @@ export function reaches(fromId: string, toId: string, index: CheckIndex, seen = 
   return check?.kind === 'group' && check.items.some((p) => p.kind === 'ref' && reaches(p.checkId, toId, index, seen))
 }
 
-export function usersOf(id: string, checks: Check[], programs: Program[]): { checks: CheckGroup[]; programs: Program[] } {
+/** Everything stored in the checks file. */
+export type Catalog = Pick<AppConfig, 'checks' | 'actions' | 'programs'>
+
+export function usersOf(id: string, catalog: Catalog): { checks: CheckGroup[]; actions: Action[]; programs: Program[] } {
   return {
-    checks: checks.filter(
+    checks: catalog.checks.filter(
       (c): c is CheckGroup => c.kind === 'group' && c.items.some((p) => p.kind === 'ref' && p.checkId === id)
     ),
-    programs: programs.filter((p) => p.checkIds.includes(id))
+    actions: catalog.actions.filter((a) => a.steps.some((s) => s.kind === 'check' && s.checkId === id)),
+    programs: catalog.programs.filter((p) => p.checkIds.includes(id))
   }
 }
 
 /** Removes a check and every reference to it. */
-export function withoutCheck(source: CheckSource, id: string): CheckSource {
+export function withoutCheck(catalog: Catalog, id: string): Catalog {
   return {
-    checks: source.checks
+    checks: catalog.checks
       .filter((c) => c.id !== id)
       .map((c) => (c.kind === 'group' ? { ...c, items: c.items.filter((p) => p.kind !== 'ref' || p.checkId !== id) } : c)),
-    programs: source.programs.map((p) => ({ ...p, checkIds: p.checkIds.filter((x) => x !== id) }))
+    actions: catalog.actions.map((a) => ({ ...a, steps: a.steps.filter((s) => s.kind !== 'check' || s.checkId !== id) })),
+    programs: catalog.programs.map((p) => ({ ...p, checkIds: p.checkIds.filter((x) => x !== id) }))
   }
 }
 
@@ -113,29 +148,32 @@ export const CHECKS_FORMAT = 'jetson-manager/checks'
 
 // ---------- validation and migration ----------
 
-type Raw = Record<string, unknown>
-const str = (r: Raw, k: string): string => (typeof r[k] === 'string' ? (r[k] as string) : '')
+export type Raw = Record<string, unknown>
+export const str = (r: Raw, k: string): string => (typeof r[k] === 'string' ? (r[k] as string) : '')
+
+const num = (r: Raw, k: string): number | undefined =>
+  typeof r[k] === 'number' && Number.isFinite(r[k]) ? (r[k] as number) : undefined
 
 function normalizeCore(r: Raw, where: string): CoreCheck {
-  const type: CoreType | null = r.type === 'fileCount' ? 'fileCount' : r.type === 'checksum' ? 'checksum' : null
-  if (!type) throw new Error(`${where}: unknown check type "${String(r.type)}"`)
+  const type = r.type as CoreType
+  if (typeof type !== 'string' || !Object.hasOwn(CORE_LABEL, type)) throw new Error(`${where}: unknown check type "${String(r.type)}"`)
   const base = { kind: 'core' as const, id: str(r, 'id') || newId(), name: str(r, 'name'), type, path: str(r, 'path') }
   const sudo = r.sudo === true || undefined
   if (type === 'checksum') {
     const algorithm = r.algorithm === 'md5' || r.algorithm === 'sha256' ? r.algorithm : 'cksum'
-    return { ...base, sudo, algorithm, expectedHash: str(r, 'expectedHash') }
+    let expectedHash = str(r, 'expectedHash')
+    // cksum values used to be "CRC BYTES"; the CRC is the same, so keep just that.
+    if (algorithm === 'cksum' && /^\d+\s+\d+$/.test(expectedHash.trim())) expectedHash = expectedHash.trim().split(/\s+/)[0]
+    return { ...base, sudo, algorithm, expectedHash }
   }
-  return {
-    ...base,
-    sudo,
-    pattern: str(r, 'pattern'),
-    recursive: r.recursive === true,
-    operator: r.operator === 'gte' || r.operator === 'lte' ? r.operator : 'eq',
-    expectedCount: typeof r.expectedCount === 'number' ? r.expectedCount : undefined
-  }
+  const operator: CountOperator = r.operator === 'gte' || r.operator === 'lte' ? r.operator : 'eq'
+  const files = { pattern: str(r, 'pattern'), recursive: r.recursive === true, operator }
+  if (type === 'fileCount') return { ...base, sudo, ...files, expectedCount: num(r, 'expectedCount') }
+  const sizeUnit = typeof r.sizeUnit === 'string' && Object.hasOwn(SIZE_UNITS, r.sizeUnit) ? (r.sizeUnit as SizeUnit) : 'B'
+  return { ...base, sudo, ...files, expectedSize: num(r, 'expectedSize'), sizeUnit }
 }
 
-const isObject = (x: unknown): x is Raw => !!x && typeof x === 'object'
+export const isObject = (x: unknown): x is Raw => !!x && typeof x === 'object'
 
 /** Groups saved before checks had a kind have none. */
 function isCurrentGroup(r: Raw): boolean {
@@ -202,12 +240,20 @@ export function normalizeChecks(raw: unknown[], onError: (message: string) => vo
   return out
 }
 
-export function normalizePrograms(raw: unknown, checks: Check[]): Program[] {
+/** Ids from `raw[key]` that are in `known`. */
+export function knownIds(raw: Raw, key: string, known: Set<string>): string[] {
+  const list = Array.isArray(raw[key]) ? (raw[key] as unknown[]) : []
+  return list.filter((id): id is string => typeof id === 'string' && known.has(id))
+}
+
+export function normalizePrograms(raw: unknown, checks: Check[], actions: Action[]): Program[] {
   if (!Array.isArray(raw)) return []
-  const ids = new Set(checks.map((c) => c.id))
+  const checkIds = new Set(checks.map((c) => c.id))
+  const actionIds = new Set(actions.map((a) => a.id))
   return raw.filter(isObject).map((r) => ({
     id: str(r, 'id') || newId(),
     name: str(r, 'name'),
-    checkIds: (Array.isArray(r.checkIds) ? r.checkIds : []).filter((id): id is string => typeof id === 'string' && ids.has(id))
+    checkIds: knownIds(r, 'checkIds', checkIds),
+    actionIds: knownIds(r, 'actionIds', actionIds)
   }))
 }

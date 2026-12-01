@@ -34,20 +34,124 @@ function statusOutput(i, state) {
   ].join('\n') + '\n'
 }
 
+// A directory of 12 files around 50 MiB; mock #2 has one truncated file.
+function fakeSizes(i) {
+  return Array.from({ length: 12 }, (_, n) => ({ name: `part${n}.bin`, size: i === 1 && n === 4 ? 1000 : 52_428_800 + n * 4096 }))
+}
+
+// Mimics the size command: "F<TAB>bytes" for a path with an extension, else a directory summary.
+function sizeOutput(cmd, target, i) {
+  if (/\.[^/]+$/.test(target)) return `F\t${i === 1 ? 1000 : 52_428_800}\n`
+  const op = cmd.match(/-v op=(\w+)/)[1]
+  const t = Number(cmd.match(/-v t=(-?\d+)/)[1])
+  const files = fakeSizes(i)
+  const fails = (s) => (op === 'eq' ? s !== t : op === 'gte' ? s < t : s > t)
+  const lo = files.reduce((a, b) => (b.size < a.size ? b : a))
+  const hi = files.reduce((a, b) => (b.size > a.size ? b : a))
+  return ['D', files.length, files.filter((f) => fails(f.size)).length, lo.size, hi.size, lo.name, hi.name].join('\t') + '\n'
+}
+
 // Fakes the check commands: mock #3 has a modified file, mock #2 is missing files, paths containing "missing" don't exist.
 function respond(cmd, i) {
   const target = cmd.match(/^[pd]='([^']*)'/)?.[1]
   if (target !== undefined && target.includes('missing')) return '@@MISSING\n'
+  if (cmd.includes('stat -c %s') && target !== undefined) return sizeOutput(cmd, target, i)
   if (/sha256sum|md5sum|cksum/.test(cmd) && target !== undefined) {
     const algo = cmd.includes('md5sum') ? 'md5' : 'sha256'
     const hash = require('crypto').createHash(algo).update(target + (i === 2 ? '-modified' : '')).digest('hex')
-    // cksum prints "CRC BYTES"; fake both from the hash.
-    if (cmd.includes('cksum')) return `${parseInt(hash.slice(0, 8), 16)} ${parseInt(hash.slice(8, 12), 16)}\n`
+    if (cmd.includes('cksum')) return `${parseInt(hash.slice(0, 8), 16)}\n`
     return hash + '\n'
   }
   if (cmd.includes('-printf .') && target !== undefined) return `${i === 1 ? 9 : 12}\n`
   if (cmd.includes('@@HOST')) return null
   return `mock-jetson-${i + 1}: ran "${cmd}"\n`
+}
+
+// SFTP sandboxed in %TEMP%\mock-jetson-N; "/" maps there and relative paths resolve to /home/nvidia.
+function handleSftp(sftp, i) {
+  const fs = require('fs')
+  const path = require('path')
+  const { STATUS_CODE, flagsToString } = utils.sftp
+  const root = path.join(require('os').tmpdir(), `mock-jetson-${i + 1}`)
+  fs.mkdirSync(path.join(root, 'home', 'nvidia'), { recursive: true })
+  const abs = (p) => path.posix.resolve('/home/nvidia', p)
+  const local = (p) => path.join(root, ...abs(p).split('/').filter(Boolean))
+  const handles = new Map()
+  let next = 0
+  const attrsOf = (st) => ({
+    mode: st.isDirectory() ? 0o40755 : 0o100644,
+    uid: 1000,
+    gid: 1000,
+    size: st.size,
+    atime: Math.floor(st.atimeMs / 1000),
+    mtime: Math.floor(st.mtimeMs / 1000)
+  })
+  const guard = (reqid, fn) => {
+    try {
+      fn()
+    } catch (err) {
+      sftp.status(reqid, err.code === 'ENOENT' ? STATUS_CODE.NO_SUCH_FILE : STATUS_CODE.FAILURE, err.message)
+    }
+  }
+  const handle = (value) => {
+    const h = Buffer.alloc(4)
+    h.writeUInt32BE(next++)
+    handles.set(h.toString('hex'), value)
+    return h
+  }
+  const get = (h) => handles.get(h.toString('hex'))
+  sftp
+    .on('REALPATH', (reqid, p) => sftp.name(reqid, [{ filename: abs(p), longname: abs(p), attrs: {} }]))
+    .on('STAT', (reqid, p) => guard(reqid, () => sftp.attrs(reqid, attrsOf(fs.statSync(local(p))))))
+    .on('LSTAT', (reqid, p) => guard(reqid, () => sftp.attrs(reqid, attrsOf(fs.statSync(local(p))))))
+    .on('FSTAT', (reqid, h) => guard(reqid, () => sftp.attrs(reqid, attrsOf(fs.fstatSync(get(h).fd)))))
+    .on('OPEN', (reqid, p, flags) =>
+      guard(reqid, () => sftp.handle(reqid, handle({ fd: fs.openSync(local(p), flagsToString(flags)) })))
+    )
+    .on('READ', (reqid, h, offset, length) =>
+      guard(reqid, () => {
+        const buf = Buffer.alloc(length)
+        const n = fs.readSync(get(h).fd, buf, 0, length, offset)
+        if (n === 0) sftp.status(reqid, STATUS_CODE.EOF)
+        else sftp.data(reqid, buf.subarray(0, n))
+      })
+    )
+    .on('WRITE', (reqid, h, offset, data) =>
+      guard(reqid, () => {
+        fs.writeSync(get(h).fd, data, 0, data.length, offset)
+        sftp.status(reqid, STATUS_CODE.OK)
+      })
+    )
+    .on('OPENDIR', (reqid, p) =>
+      guard(reqid, () => {
+        const names = fs.readdirSync(local(p)).map((name) => {
+          const attrs = attrsOf(fs.statSync(path.join(local(p), name)))
+          return { filename: name, longname: name, attrs }
+        })
+        sftp.handle(reqid, handle({ names }))
+      })
+    )
+    .on('READDIR', (reqid, h) => {
+      const dir = get(h)
+      if (!dir || !dir.names) return sftp.status(reqid, STATUS_CODE.FAILURE)
+      if (dir.sent) return sftp.status(reqid, STATUS_CODE.EOF)
+      dir.sent = true
+      sftp.name(reqid, dir.names)
+    })
+    .on('MKDIR', (reqid, p) =>
+      guard(reqid, () => {
+        fs.mkdirSync(local(p))
+        sftp.status(reqid, STATUS_CODE.OK)
+      })
+    )
+    .on('CLOSE', (reqid, h) => {
+      const value = get(h)
+      if (value?.fd !== undefined) fs.closeSync(value.fd)
+      handles.delete(h.toString('hex'))
+      sftp.status(reqid, STATUS_CODE.OK)
+    })
+    .on('SETSTAT', (reqid) => sftp.status(reqid, STATUS_CODE.OK))
+    .on('FSETSTAT', (reqid) => sftp.status(reqid, STATUS_CODE.OK))
 }
 
 function handleShell(stream, i) {
@@ -97,6 +201,7 @@ for (let i = 0; i < count; i++) {
           session.on('pty', (accept) => accept && accept())
           session.on('window-change', (accept) => accept && accept())
           session.on('shell', (accept) => handleShell(accept(), i))
+          session.on('sftp', (accept) => handleSftp(accept(), i))
           session.on('exec', (accept, _reject, info) => {
             const stream = accept()
             const sudo = info.command.match(SUDO)
@@ -111,6 +216,11 @@ for (let i = 0; i < count; i++) {
                 stream.end()
               })
               return
+            }
+            if (info.command.includes('mock-fail')) {
+              stream.stderr.write(`mock-jetson-${i + 1}: "${info.command}" failed\n`)
+              stream.exit(1)
+              return stream.end()
             }
             stream.write(respond(info.command, i) ?? statusOutput(i, state))
             stream.exit(0)

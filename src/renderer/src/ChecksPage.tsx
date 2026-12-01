@@ -1,5 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import {
+  CORE_LABEL,
+  OPERATOR_SIGN,
+  SIZE_UNITS,
   coreLabel,
   indexChecks,
   leaves,
@@ -7,6 +10,7 @@ import {
   uniqueLeaves,
   usersOf,
   withoutCheck,
+  type Catalog,
   type CheckIndex
 } from '../../shared/checkTree'
 import type {
@@ -18,7 +22,7 @@ import type {
   CoreType,
   DeviceConfig,
   DeviceStatus,
-  Program
+  SizeUnit
 } from '../../shared/types'
 import { api } from './api'
 import Modal from './Modal'
@@ -32,17 +36,27 @@ interface Props {
 
 type Kind = CoreType | 'group'
 
-const KIND_LABEL: Record<Kind, string> = { checksum: 'Checksum', fileCount: 'File count', group: 'Group' }
-const OPERATOR: Record<string, string> = { eq: '=', gte: '≥', lte: '≤' }
+const KIND_LABEL: Record<Kind, string> = { ...CORE_LABEL, group: 'Group' }
+const UNITS = Object.keys(SIZE_UNITS) as SizeUnit[]
 
 const newId = (): string => crypto.randomUUID()
 const kindOf = (c: Check): Kind => (c.kind === 'core' ? c.type : 'group')
 
 function newCore(type: CoreType, name = '', id = newId()): CoreCheck {
   const base = { kind: 'core' as const, id, name, path: '' }
-  return type === 'checksum'
-    ? { ...base, type, algorithm: 'cksum', expectedHash: '' }
-    : { ...base, type, pattern: '', recursive: false, operator: 'eq', expectedCount: undefined }
+  if (type === 'checksum') return { ...base, type, algorithm: 'cksum', expectedHash: '' }
+  const files = { pattern: '', recursive: false }
+  if (type === 'fileCount') return { ...base, type, ...files, operator: 'eq', expectedCount: undefined }
+  return { ...base, type, ...files, operator: 'gte', expectedSize: undefined, sizeUnit: 'MiB' }
+}
+
+/** Expresses captured bytes in a readable unit, rounded so the device it came from still passes. */
+function sizeFromBytes(bytes: number, operator: CoreCheck['operator']): Pick<CoreCheck, 'expectedSize' | 'sizeUnit'> {
+  const unit = [...UNITS].reverse().find((u) => bytes >= SIZE_UNITS[u]) ?? 'B'
+  const exact = bytes / SIZE_UNITS[unit]
+  if (operator === 'gte') return { expectedSize: Math.floor(exact * 100) / 100, sizeUnit: unit }
+  if (operator === 'lte') return { expectedSize: Math.ceil(exact * 100) / 100, sizeUnit: unit }
+  return Number.isInteger(exact) ? { expectedSize: exact, sizeUnit: unit } : { expectedSize: bytes, sizeUnit: 'B' }
 }
 
 function newCheck(kind: Kind, name: string, id: string): Check {
@@ -53,6 +67,7 @@ function coreProblem(c: CoreCheck, label: string): string | null {
   if (!c.path.trim()) return `${label}: enter a path.`
   if (c.type === 'checksum' && !c.expectedHash?.trim()) return `${label}: enter or capture the expected checksum.`
   if (c.type === 'fileCount' && c.expectedCount === undefined) return `${label}: enter the expected file count.`
+  if (c.type === 'fileSize' && c.expectedSize === undefined) return `${label}: enter the expected size.`
   return null
 }
 
@@ -61,7 +76,7 @@ function validate(check: Check, others: Check[]): string | null {
   if (!name) return 'Enter a name.'
   if (others.some((c) => c.name.trim().toLowerCase() === name.toLowerCase())) return `Another check is called "${name}".`
   if (check.kind === 'core') return coreProblem(check, name)
-  if (check.items.length === 0) return 'Add a checksum check, a file count check or an existing check.'
+  if (check.items.length === 0) return 'Add a checksum, file count or file size check, or an existing check.'
   for (const p of check.items) {
     const problem = p.kind === 'core' ? coreProblem(p, coreLabel(p)) : null
     if (problem) return problem
@@ -73,19 +88,25 @@ function coreSummary(c: CoreCheck): string {
   const root = c.sudo ? ' · as root' : ''
   if (c.type === 'checksum') return `${c.path} · ${c.algorithm ?? 'cksum'}${root}`
   const where = `${c.path}${c.pattern ? `/${c.pattern}` : ''}${c.recursive ? ' (with subfolders)' : ''}`
-  return `${where} ${OPERATOR[c.operator ?? 'eq']} ${c.expectedCount ?? '?'} files${root}`
+  const sign = OPERATOR_SIGN[c.operator ?? 'eq']
+  if (c.type === 'fileSize') return `${where} ${sign} ${c.expectedSize ?? '?'} ${c.sizeUnit ?? 'B'}${root}`
+  return `${where} ${sign} ${c.expectedCount ?? '?'} files${root}`
 }
 
-function describe(check: Check, index: CheckIndex): string {
+export function describe(check: Check, index: CheckIndex): string {
   if (check.kind === 'core') return coreSummary(check)
   const cores = uniqueLeaves(leaves(check, index))
   if (cores.length === 0) return 'Empty'
   return `${cores.length} core check(s): ${cores.map((l) => coreLabel(l.core)).join(', ')}`
 }
 
-function usedByText(id: string, checks: Check[], programs: Program[]): string[] {
-  const users = usersOf(id, checks, programs)
-  return [...users.programs.map((p) => `program ${p.name}`), ...users.checks.map((c) => c.name)]
+function usedByText(id: string, catalog: Catalog): string[] {
+  const users = usersOf(id, catalog)
+  return [
+    ...users.programs.map((p) => `program ${p.name}`),
+    ...users.actions.map((a) => `action ${a.name}`),
+    ...users.checks.map((c) => c.name)
+  ]
 }
 
 export default function ChecksPage({ config, statuses, onSave }: Props): React.JSX.Element {
@@ -104,7 +125,7 @@ export default function ChecksPage({ config, statuses, onSave }: Props): React.J
 
       <Hint>
         <p className="muted small">
-          A check is a <b>checksum</b> or <b>file count</b> check, or a <b>group</b> of them and other existing checks
+          A check is a <b>checksum</b>, <b>file count</b> or <b>file size</b> check, or a <b>group</b> of them and other existing checks
           that passes when everything inside passes. Double-click a check to edit it, and add checks to programs on the
           Programs page. Checks only run when you press <b>Run checks</b> on a device's screen.
         </p>
@@ -122,7 +143,7 @@ export default function ChecksPage({ config, statuses, onSave }: Props): React.J
 
       <div className="item-list">
         {config.checks.map((check) => {
-          const usedBy = usedByText(check.id, config.checks, config.programs)
+          const usedBy = usedByText(check.id, config)
           const summary = describe(check, index)
           return (
             <div
@@ -215,7 +236,7 @@ function CheckDialog(props: {
 
   const remove = (): void => {
     if (!original) return
-    const usedBy = usedByText(original.id, config.checks, config.programs)
+    const usedBy = usedByText(original.id, config)
     const question =
       usedBy.length > 0
         ? `"${original.name}" is used by ${usedBy.join(', ')}. Remove it from there too?`
@@ -260,6 +281,7 @@ function CheckDialog(props: {
           <select value={kind} onChange={(e) => update(newCheck(e.target.value as Kind, draft.name, draft.id))}>
             <option value="checksum">Checksum check</option>
             <option value="fileCount">File count check</option>
+            <option value="fileSize">File size check</option>
             <option value="group">Group of checks</option>
           </select>
         )}
@@ -274,7 +296,7 @@ function CheckDialog(props: {
   )
 }
 
-function swap<T extends { id: string }>(list: T[], id: string, delta: -1 | 1): T[] {
+export function swap<T extends { id: string }>(list: T[], id: string, delta: -1 | 1): T[] {
   const i = list.findIndex((x) => x.id === id)
   const j = i + delta
   if (i < 0 || j < 0 || j >= list.length) return list
@@ -283,13 +305,13 @@ function swap<T extends { id: string }>(list: T[], id: string, delta: -1 | 1): T
   return next
 }
 
-interface Move {
+export interface Move {
   first: boolean
   last: boolean
   onMove(delta: -1 | 1): void
 }
 
-function MoveButtons(props: Move): React.JSX.Element {
+export function MoveButtons(props: Move): React.JSX.Element {
   return (
     <>
       <button title="Move up" disabled={props.first} onClick={() => props.onMove(-1)}>
@@ -374,6 +396,9 @@ function AddMenu(props: { group: CheckGroup; index: CheckIndex; others: Check[];
           </button>
           <button onClick={() => add(newCore('fileCount'))}>
             File count check <span className="muted small">core</span>
+          </button>
+          <button onClick={() => add(newCore('fileSize'))}>
+            File size check <span className="muted small">core</span>
           </button>
           <button onClick={() => setMenu('existing')}>Existing check ▸</button>
         </div>
@@ -470,6 +495,7 @@ function CoreFields(props: {
       const res = await api.probeCheck(deviceId, c)
       if (res.error) return setProbeMsg(res.error)
       if (c.type === 'checksum') onChange({ expectedHash: res.actual })
+      else if (c.type === 'fileSize') onChange(sizeFromBytes(Number(res.actual), c.operator))
       else onChange({ expectedCount: Number(res.actual), operator: c.operator ?? 'eq' })
       setProbeMsg(`Captured from ${onlineDevices.find((d) => d.id === deviceId)?.name}.`)
     } finally {
@@ -479,10 +505,10 @@ function CoreFields(props: {
 
   return (
     <div className="form-grid wide core-fields">
-      <label>{c.type === 'checksum' ? 'File or directory' : 'Directory'}</label>
+      <label>{c.type === 'fileCount' ? 'Directory' : 'File or directory'}</label>
       <input
         className="mono"
-        placeholder={ph(c.type === 'checksum' ? '/opt/app/models/model.onnx' : '/opt/app/models')}
+        placeholder={ph(c.type === 'fileCount' ? '/opt/app/models' : '/opt/app/models/model.onnx')}
         value={c.path}
         onChange={(e) => onChange({ path: e.target.value })}
       />
@@ -494,9 +520,9 @@ function CoreFields(props: {
             value={c.algorithm ?? 'cksum'}
             onChange={(e) => onChange({ algorithm: e.target.value as CoreCheck['algorithm'], expectedHash: '' })}
           >
-            <option value="cksum">cksum: CRC32 + size (fastest, built into Ubuntu)</option>
+            <option value="cksum">byte cksum (fast; recommended)</option>
             <option value="md5">MD5</option>
-            <option value="sha256">SHA-256 (slowest)</option>
+            <option value="sha256">SHA-256 (slow)</option>
           </select>
           <label>Expected checksum</label>
           <input
@@ -522,7 +548,15 @@ function CoreFields(props: {
             checked={!!c.recursive}
             onChange={(e) => onChange({ recursive: e.target.checked })}
           />
-          <label>Expected count</label>
+          {c.type === 'fileSize' && (
+            <Hint>
+              <span />
+              <span className="muted small">
+                The pattern and subfolders only apply to a directory, where every matching file must have this size.
+              </span>
+            </Hint>
+          )}
+          <label>{c.type === 'fileSize' ? 'Expected size' : 'Expected count'}</label>
           <div className="row">
             <select
               value={c.operator ?? 'eq'}
@@ -532,14 +566,36 @@ function CoreFields(props: {
               <option value="gte">at least</option>
               <option value="lte">at most</option>
             </select>
-            <input
-              className="narrow"
-              type="number"
-              min={0}
-              value={c.expectedCount ?? ''}
-              onChange={(e) => onChange({ expectedCount: e.target.value === '' ? undefined : Number(e.target.value) })}
-            />
-            <span className="muted">files</span>
+            {c.type === 'fileSize' ? (
+              <>
+                <input
+                  className="narrow"
+                  type="number"
+                  min={0}
+                  step="any"
+                  value={c.expectedSize ?? ''}
+                  onChange={(e) => onChange({ expectedSize: e.target.value === '' ? undefined : Number(e.target.value) })}
+                />
+                <select value={c.sizeUnit ?? 'B'} onChange={(e) => onChange({ sizeUnit: e.target.value as SizeUnit })}>
+                  {UNITS.map((u) => (
+                    <option key={u} value={u}>
+                      {u}
+                    </option>
+                  ))}
+                </select>
+              </>
+            ) : (
+              <>
+                <input
+                  className="narrow"
+                  type="number"
+                  min={0}
+                  value={c.expectedCount ?? ''}
+                  onChange={(e) => onChange({ expectedCount: e.target.value === '' ? undefined : Number(e.target.value) })}
+                />
+                <span className="muted">files</span>
+              </>
+            )}
           </div>
         </>
       )}
@@ -567,7 +623,7 @@ function CoreFields(props: {
           ))}
         </select>
         <button disabled={!deviceId || !c.path.trim() || probing} onClick={() => void capture()}>
-          {probing ? 'Reading…' : c.type === 'checksum' ? 'Use its checksum' : 'Use its count'}
+          {probing ? 'Reading…' : `Use its ${{ checksum: 'checksum', fileCount: 'count', fileSize: 'size' }[c.type]}`}
         </button>
         {probeMsg && <span className="muted small">{probeMsg}</span>}
       </div>

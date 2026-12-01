@@ -1,7 +1,17 @@
 import { useRef, useState } from 'react'
-import { deviceCores, programOf, type CheckSource } from '../../shared/checkTree'
-import type { CustomButton, DeviceChecks, DeviceConfig, DeviceStatus, ExecResult } from '../../shared/types'
-import { api, stateLabel } from './api'
+import { indexActions } from '../../shared/actionTree'
+import { deviceCores, programOf, type Catalog } from '../../shared/checkTree'
+import type {
+  Action,
+  ActionRun,
+  CustomButton,
+  DeviceChecks,
+  DeviceConfig,
+  DeviceStatus,
+  ExecResult,
+  StepRun
+} from '../../shared/types'
+import { api, errorText, stateLabel } from './api'
 import CheckList, { summaryText } from './CheckList'
 import Terminal, { type TerminalHandle } from './Terminal'
 
@@ -9,9 +19,60 @@ interface Props {
   device: DeviceConfig
   status?: DeviceStatus
   buttons: CustomButton[]
-  source: CheckSource
+  source: Catalog
   checkResults?: DeviceChecks
+  actionRun?: ActionRun
   onBack(): void
+}
+
+const STEP_ICON: Record<StepRun['state'], string> = { pending: '○', running: '…', pass: '✓', fail: '✗', skipped: '–' }
+
+function RunView({ run }: { run: ActionRun }): React.JSX.Element {
+  const failedAt = run.steps.findIndex((s) => s.state === 'fail')
+  const label =
+    run.state === 'running'
+      ? run.stopping
+        ? 'Stopping after this step…'
+        : 'Running…'
+      : run.state === 'pass'
+        ? 'Done'
+        : run.state === 'stopped'
+          ? 'Stopped'
+          : `Failed at step ${failedAt + 1}`
+  const took = run.finishedAt ? ` · ${((run.finishedAt - run.startedAt) / 1000).toFixed(1)}s` : ''
+  return (
+    <div className={`run run-${run.state}`}>
+      <div className="log-title">
+        <b>{run.name}</b>
+        <span className={`run-state ${run.state}`}>{label}</span>
+        <span className="muted small">
+          {new Date(run.startedAt).toLocaleTimeString()}
+          {took}
+        </span>
+        <div className="spacer" />
+        {run.state === 'running' && (
+          <button disabled={run.stopping} onClick={() => void api.stopAction(run.runId)}>
+            Stop
+          </button>
+        )}
+      </div>
+      <ol className="run-steps">
+        {run.steps.map((s, i) => (
+          <li key={i} className={`check ${s.state}`}>
+            <span className="check-icon">{STEP_ICON[s.state]}</span>
+            <span className="check-name">{s.label}</span>
+            {s.message && <span className={s.state === 'fail' ? 'check-msg' : 'step-msg muted small'}>{s.message}</span>}
+            {s.output && (
+              <details className="step-output" open={s.state === 'fail'}>
+                <summary className="muted small">Output</summary>
+                <pre className="output">{s.output}</pre>
+              </details>
+            )}
+          </li>
+        ))}
+      </ol>
+    </div>
+  )
 }
 
 interface LogEntry {
@@ -23,9 +84,12 @@ interface LogEntry {
 }
 
 export default function DeviceView(props: Props): React.JSX.Element {
-  const { device, status, buttons, source, checkResults, onBack } = props
+  const { device, status, buttons, source, checkResults, actionRun, onBack } = props
   const terminal = useRef<TerminalHandle>(null)
   const program = programOf(source, device)
+  const actionIndex = indexActions(source.actions)
+  const actions = (program?.actionIds ?? []).map((id) => actionIndex.get(id)).filter((a): a is Action => !!a)
+  const busy = actionRun?.state === 'running'
   const hasChecks = deviceCores(source, device).length > 0
   const checking = checkResults?.results.some((r) => r.state === 'running') ?? false
   const [log, setLog] = useState<LogEntry[]>([])
@@ -37,6 +101,15 @@ export default function DeviceView(props: Props): React.JSX.Element {
     setLog((prev) => [{ id, label, command, at: new Date() }, ...prev].slice(0, 50))
     const result = await api.exec(device.id, command, sudo)
     setLog((prev) => prev.map((e) => (e.id === id ? { ...e, result } : e)))
+  }
+
+  const runAction = async (a: Action): Promise<void> => {
+    if (a.confirm && !confirm(`Run "${a.name}" on ${device.name}?`)) return
+    try {
+      await api.runAction(device.id, a.id)
+    } catch (err) {
+      alert(errorText(err))
+    }
   }
 
   const press = (b: CustomButton): void => {
@@ -98,6 +171,29 @@ export default function DeviceView(props: Props): React.JSX.Element {
 
           <section>
             <h4>Actions</h4>
+            {actions.length === 0 && (
+              <div className="muted small">{program ? `${program.name} has no actions yet.` : 'No program'}</div>
+            )}
+            {actions.length > 0 && (
+              <div className="button-grid">
+                {actions.map((a) => (
+                  <button
+                    key={a.id}
+                    className="action-button"
+                    disabled={!online || busy}
+                    title={busy ? 'Another action is running' : `${a.steps.length} step(s)`}
+                    onClick={() => void runAction(a)}
+                  >
+                    {a.name}
+                  </button>
+                ))}
+              </div>
+            )}
+            {actionRun && <RunView run={actionRun} />}
+          </section>
+
+          <section>
+            <h4>Commands</h4>
             <div className="button-grid">
               {buttons.map((b) => (
                 <button

@@ -2,6 +2,7 @@ import { app, BrowserWindow, dialog, ipcMain, shell, type WebContents } from 'el
 import fs from 'node:fs'
 import path from 'node:path'
 import type { AppConfig, CoreCheck, DeviceStatus, VaultState } from '../shared/types'
+import { ActionRunner } from './actions'
 import { CheckRunner } from './checks'
 import { getPublicConfig, loadConfig, saveConfig } from './config'
 import { DeviceManager, type ShellSink } from './devices'
@@ -20,9 +21,12 @@ const checks = new CheckRunner(
   (result) => mainWindow?.webContents.send('checks:update', result)
 )
 
+const actions = new ActionRunner(manager, (run) => mainWindow?.webContents.send('actions:update', run))
+
 function start(): void {
   const config = getPublicConfig()
   checks.configure(config)
+  actions.configure(config)
   manager.apply(config)
 }
 
@@ -74,6 +78,7 @@ function requireUnlocked(): void {
 }
 
 function lock(): void {
+  actions.stopAll()
   manager.stopAll()
   checks.stop()
   lockVault()
@@ -111,6 +116,7 @@ function registerIpc(): void {
     )
     const saved = saveConfig(next)
     checks.configure(saved)
+    actions.configure(saved)
     manager.apply(saved, changed)
     return saved
   })
@@ -124,6 +130,13 @@ function registerIpc(): void {
     requireUnlocked()
     return checks.probe(id, check)
   })
+
+  ipcMain.handle('actions:all', () => actions.all())
+  ipcMain.handle('actions:run', (_e, deviceId: string, actionId: string) => {
+    requireUnlocked()
+    actions.run(deviceId, actionId)
+  })
+  ipcMain.handle('actions:stop', (_e, runId: string) => actions.stop(runId))
 
   ipcMain.handle('status:all', () => manager.statuses())
   ipcMain.handle('device:exec', (_e, id: string, command: string, sudo?: boolean) => manager.exec(id, command, sudo))
@@ -155,6 +168,13 @@ function registerIpc(): void {
       title: 'Select SSH private key',
       defaultPath: path.join(app.getPath('home'), '.ssh'),
       properties: ['openFile', 'showHiddenFiles']
+    })
+    return res.canceled ? null : res.filePaths[0]
+  })
+  ipcMain.handle('app:pickLocalPath', async (_e, mode: 'file' | 'folder') => {
+    const res = await dialog.showOpenDialog(mainWindow!, {
+      title: mode === 'file' ? 'Select a file' : 'Select a folder',
+      properties: [mode === 'file' ? 'openFile' : 'openDirectory', 'createDirectory']
     })
     return res.canceled ? null : res.filePaths[0]
   })

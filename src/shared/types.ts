@@ -32,10 +32,11 @@ export interface CustomButton {
   sudo?: boolean
 }
 
-export type CoreType = 'checksum' | 'fileCount'
-/** cksum: POSIX CRC32 plus byte count, built into Ubuntu and the cheapest to compute. */
+export type CoreType = 'checksum' | 'fileCount' | 'fileSize'
+/** cksum: POSIX CRC32, built into Ubuntu and the cheapest to compute. */
 export type HashAlgorithm = 'cksum' | 'md5' | 'sha256'
 export type CountOperator = 'eq' | 'gte' | 'lte'
+export type SizeUnit = 'B' | 'KiB' | 'MiB' | 'GiB'
 
 /** Something actually measured on the device: a check of its own, or part of exactly one group. */
 export interface CoreCheck {
@@ -44,17 +45,20 @@ export interface CoreCheck {
   /** Required for a check of its own; optional inside a group, where the UI falls back to the type and path. */
   name: string
   type: CoreType
-  /** checksum: a file, or a directory (hash over all files inside). fileCount: a directory. */
+  /** checksum and fileSize: a file, or a directory (every file inside). fileCount: a directory. */
   path: string
   /** Run as root with the device's stored password, for files the login user can't read. */
   sudo?: boolean
   algorithm?: HashAlgorithm
   expectedHash?: string
-  /** fileCount: shell glob such as *.onnx; empty means every file. */
+  /** fileCount, and fileSize on a directory: shell glob such as *.onnx; empty means every file. */
   pattern?: string
   recursive?: boolean
   operator?: CountOperator
   expectedCount?: number
+  /** fileSize: in `sizeUnit`; on a directory every matching file must satisfy it. */
+  expectedSize?: number
+  sizeUnit?: SizeUnit
 }
 
 /** Includes another check, by id, so it can be shared between checks. */
@@ -77,11 +81,83 @@ export interface CheckGroup {
 /** An entry on the Checks page. */
 export type Check = CoreCheck | CheckGroup
 
-/** What is installed on a device; running checks on the device runs its program's checks. */
+export type CoreActionType = 'upload' | 'command' | 'download'
+
+/** Something an action does to the device. */
+export interface CoreAction {
+  kind: 'do'
+  id: string
+  /** Optional; the UI falls back to the type and paths. */
+  name: string
+  type: CoreActionType
+  /** upload: file or folder on this PC. download: folder on this PC; {device} becomes the device name. */
+  localPath?: string
+  /** upload: folder on the device it is copied into. download: file or folder on the device. */
+  remotePath?: string
+  command?: string
+  /** command: run with sudo. upload/download: copy as root through a temporary folder. */
+  sudo?: boolean
+  /** command only. */
+  timeoutSec?: number
+}
+
+/** Runs an existing check; the action stops unless it passes. */
+export interface CheckStep {
+  kind: 'check'
+  id: string
+  checkId: string
+}
+
+/** Runs another action's steps in its place. */
+export interface ActionCall {
+  kind: 'call'
+  id: string
+  actionId: string
+}
+
+export type ActionStep = CoreAction | CheckStep | ActionCall
+
+/** Steps run in order; the first one that fails stops the rest. */
+export interface Action {
+  id: string
+  name: string
+  /** Ask before running. */
+  confirm?: boolean
+  steps: ActionStep[]
+}
+
+/** What is installed on a device; its checks and actions are offered on the device screen. */
 export interface Program {
   id: string
   name: string
   checkIds: string[]
+  actionIds: string[]
+}
+
+export type StepState = 'pending' | 'running' | 'pass' | 'fail' | 'skipped'
+
+export interface StepRun {
+  label: string
+  type: CoreActionType | 'check'
+  state: StepState
+  message?: string
+  /** Command output, or the check's core results; trimmed to the end. */
+  output?: string
+}
+
+export type RunState = 'running' | 'pass' | 'fail' | 'stopped'
+
+export interface ActionRun {
+  runId: string
+  deviceId: string
+  actionId: string
+  name: string
+  state: RunState
+  startedAt: number
+  finishedAt?: number
+  steps: StepRun[]
+  /** Set while a stop is waiting for the current step. */
+  stopping?: boolean
 }
 
 export type CheckState = 'pass' | 'fail' | 'error' | 'running'
@@ -110,6 +186,7 @@ export interface AppConfig {
   /** Show instructions, examples and long placeholders. */
   verbose: boolean
   checks: Check[]
+  actions: Action[]
   programs: Program[]
   defaultUsername: string
   /** Write-only from the renderer: set to change the default password, omit to keep it. */
@@ -169,8 +246,16 @@ export interface JetsonApi {
   closeShell(sessionId: string): void
   onShellData(cb: (sessionId: string, data: string) => void): () => void
   onShellExit(cb: (sessionId: string, reason: string) => void): () => void
+  /** Rejects if an action is already running on that device. */
+  runAction(deviceId: string, actionId: string): Promise<void>
+  /** Stops after the current step. */
+  stopAction(runId: string): Promise<void>
+  /** The latest run on each device. */
+  getActionRuns(): Promise<ActionRun[]>
+  onActionRun(cb: (run: ActionRun) => void): () => void
   openConfigFolder(): Promise<void>
   pickKeyFile(): Promise<string | null>
+  pickLocalPath(mode: 'file' | 'folder'): Promise<string | null>
   /** Where checks and programs are stored (next to the executable). */
   checksFilePath(): Promise<string>
   showChecksFile(): Promise<void>

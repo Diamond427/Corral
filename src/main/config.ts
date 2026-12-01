@@ -1,7 +1,8 @@
 import fs from 'node:fs'
 import path from 'node:path'
+import { normalizeActions, withoutDangling } from '../shared/actionTree'
 import { CHECKS_FORMAT, normalizeChecks, normalizePrograms } from '../shared/checkTree'
-import type { AppConfig, Check, CustomButton, DeviceConfig, Program } from '../shared/types'
+import type { Action, AppConfig, Check, CustomButton, DeviceConfig, Program } from '../shared/types'
 import { nameFromHost } from '../shared/naming'
 import { checksFilePath, configDir } from './paths'
 import { getSecrets, isUnlocked, updateSecrets } from './vault'
@@ -15,6 +16,7 @@ interface StoredConfig {
   devices: StoredDevice[]
   buttons: CustomButton[]
   checks: Check[]
+  actions: Action[]
   programs: Program[]
 }
 
@@ -32,18 +34,21 @@ const DEFAULT_CONFIG: StoredConfig = {
   devices: [],
   buttons: DEFAULT_BUTTONS,
   checks: [],
+  actions: [],
   programs: []
 }
 
 /**
- * Drops program links to deleted checks. A device's program id is kept even if that program is missing (for example
- * when the checks file is not next to this copy of the exe), so assignments come back once the file is there.
+ * Drops links to deleted checks and actions. A device's program id is kept even if that program is missing (for
+ * example when the checks file is not next to this copy of the exe), so assignments come back once the file is there.
  */
 function consistent(config: StoredConfig): StoredConfig {
+  const actions = withoutDangling(config.actions, config.checks)
   return {
     ...config,
     devices: config.devices.map((d) => ({ ...d, name: nameFromHost(d.host) })),
-    programs: normalizePrograms(config.programs, config.checks)
+    actions,
+    programs: normalizePrograms(config.programs, config.checks, actions)
   }
 }
 
@@ -79,6 +84,9 @@ export function loadConfig(): void {
   const checks = normalizeChecks(Array.isArray(catalog.checks) ? catalog.checks : [], (msg) =>
     console.error('Skipping invalid check:', msg)
   )
+  const actions = normalizeActions((catalog as { actions?: unknown }).actions, (msg) =>
+    console.error('Skipping invalid action:', msg)
+  )
   stored = consistent({
     pollIntervalMs: raw.pollIntervalMs ?? DEFAULT_CONFIG.pollIntervalMs,
     verbose: raw.verbose === true,
@@ -86,6 +94,7 @@ export function loadConfig(): void {
     devices: raw.devices ?? [],
     buttons: raw.buttons ?? DEFAULT_BUTTONS,
     checks,
+    actions,
     programs: (catalog.programs as Program[] | undefined) ?? []
   })
   if (hasCatalog) writtenCatalog = catalogJson()
@@ -100,7 +109,13 @@ export function loadConfig(): void {
 }
 
 function catalogJson(): string {
-  const file = { format: CHECKS_FORMAT, version: 2, programs: stored.programs, checks: stored.checks }
+  const file = {
+    format: CHECKS_FORMAT,
+    version: 2,
+    programs: stored.programs,
+    checks: stored.checks,
+    actions: stored.actions
+  }
   return JSON.stringify(file, null, 2)
 }
 
@@ -111,7 +126,7 @@ function writeStored(): void {
     writeAtomic(checksFilePath(), catalog)
     writtenCatalog = catalog
   }
-  const { checks: _checks, programs: _programs, ...settings } = stored
+  const { checks: _checks, actions: _actions, programs: _programs, ...settings } = stored
   writeAtomic(configPath(), JSON.stringify(settings, null, 2))
 }
 
@@ -124,6 +139,7 @@ export function getPublicConfig(): AppConfig {
     hasDefaultPassword: !!secrets?.defaultPassword,
     buttons: stored.buttons,
     checks: stored.checks,
+    actions: stored.actions,
     programs: stored.programs,
     devices: stored.devices.map((d) => ({ ...d, hasPassword: !!secrets?.devices[d.id] }))
   }
@@ -149,6 +165,9 @@ export function saveConfig(next: AppConfig): AppConfig {
     defaultUsername: next.defaultUsername.trim(),
     buttons: next.buttons,
     checks: normalizeChecks(next.checks, (msg) => {
+      throw new Error(msg)
+    }),
+    actions: normalizeActions(next.actions, (msg) => {
       throw new Error(msg)
     }),
     programs: next.programs,

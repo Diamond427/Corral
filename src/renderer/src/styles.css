@@ -474,8 +474,8 @@ input.left {
   z-index: 10;
 }
 .modal {
-  width: min(900px, 90vw);
-  max-height: 80vh;
+  position: fixed;
+  inset: 24px;
   background: var(--panel);
   border: 1px solid var(--border);
   border-radius: 10px;
@@ -493,6 +493,7 @@ input.left {
   margin: 0;
 }
 .modal-body {
+  flex: 1;
   overflow: auto;
   padding: 8px 16px 16px;
 }
@@ -502,14 +503,11 @@ input.left {
   padding: 10px 16px;
   border-top: 1px solid var(--border);
 }
-.device-dialog {
-  width: min(560px, 92vw);
-}
 .device-dialog .modal-body {
   padding-top: 16px;
 }
 .device-dialog .form-grid {
-  grid-template-columns: 110px 1fr;
+  grid-template-columns: 110px minmax(0, 560px);
 }
 .device-dialog .form-grid .narrow {
   width: 90px;
@@ -589,11 +587,8 @@ button.icon:hover:not(:disabled) {
 .program-dialog .modal-body {
   padding-top: 16px;
 }
-.program-dialog {
-  width: min(640px, 92vw);
-}
 .program-dialog .form-grid {
-  grid-template-columns: 110px 1fr;
+  grid-template-columns: 110px minmax(0, 560px);
 }
 .check-dialog .core-fields {
   margin-top: 8px;
@@ -610,6 +605,92 @@ button.icon:hover:not(:disabled) {
   padding: 6px 0;
 }
 .modal-body summary {
+  cursor: pointer;
+}
+.dialog-section {
+  margin: 18px 0 8px;
+  font-size: 13px;
+}
+
+/* Actions */
+.action-badge {
+  background: #3a2440;
+  color: #e0a6f0;
+}
+.step-number {
+  min-width: 22px;
+  height: 22px;
+  border-radius: 11px;
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+  font-size: 12px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+textarea.step-command {
+  width: 100%;
+  min-height: 64px;
+  resize: vertical;
+}
+.grow-input {
+  flex: 1;
+  min-width: 0;
+}
+.button-grid .action-button {
+  justify-content: center;
+  border-color: var(--accent-dim);
+}
+.run {
+  margin-top: 10px;
+  padding: 10px;
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--warn);
+  border-radius: 6px;
+  background: var(--panel-2);
+}
+.run.run-pass {
+  border-left-color: var(--ok);
+}
+.run.run-fail {
+  border-left-color: var(--crit);
+}
+.run.run-stopped {
+  border-left-color: var(--muted);
+}
+.run .log-title .muted {
+  margin-left: 0;
+}
+.run-state {
+  font-size: 12px;
+  color: var(--warn);
+}
+.run-state.pass {
+  color: var(--ok);
+}
+.run-state.fail {
+  color: var(--crit);
+}
+.run-state.stopped {
+  color: var(--muted);
+}
+.run-steps {
+  list-style: none;
+  margin: 8px 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.check.skipped .check-name,
+.check.pending .check-name {
+  color: var(--muted);
+}
+.step-msg,
+.step-output {
+  grid-column: 2;
+}
+.step-output summary {
   cursor: pointer;
 }
 

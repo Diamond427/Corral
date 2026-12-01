@@ -1,4 +1,4 @@
-import { deviceCores, type CheckSource } from '../shared/checkTree'
+import { OPERATOR_SIGN, deviceCores, expectedBytes, formatBytes, type CheckSource } from '../shared/checkTree'
 import type {
   AppConfig,
   CheckResult,
@@ -10,45 +10,127 @@ import type {
   ExecResult,
   ProbeResult
 } from '../shared/types'
-import { shellQuote } from './shell'
+import { quotePath, shellQuote } from './shell'
 
 const MISSING = '@@MISSING'
 const CHECK_TIMEOUT_MS = 120_000
 
-type Exec = (deviceId: string, command: string, sudo: boolean, timeoutMs: number) => Promise<ExecResult>
+export type Exec = (deviceId: string, command: string, sudo: boolean, timeoutMs: number) => Promise<ExecResult>
 
-/** `~/x` is expanded against the login user's home; with sudo that is root's home on Ubuntu. */
-function quotePath(p: string): string {
-  const path = p.trim()
-  if (path === '~') return '"$HOME"'
-  if (path.startsWith('~/')) return `"$HOME"/${shellQuote(path.slice(2))}`
-  return shellQuote(path)
+export async function runCore(exec: Exec, deviceId: string, check: CoreCheck): Promise<CheckResult> {
+  return judge(check, await exec(deviceId, buildCommand(check), !!check.sudo, CHECK_TIMEOUT_MS))
 }
 
-const HASH_TOOLS = {
-  // cksum prints "CRC BYTES NAME"; keeping the byte count also catches size changes.
-  cksum: { tool: 'cksum', fields: '1,2' },
-  md5: { tool: 'md5sum', fields: '1' },
-  sha256: { tool: 'sha256sum', fields: '1' }
-} as const
+// cksum prints "CRC BYTES NAME", the others "HASH  NAME"; only the first field is kept.
+const HASH_TOOLS = { cksum: 'cksum', md5: 'md5sum', sha256: 'sha256sum' } as const
+
+function findFiles(check: CoreCheck): string {
+  const depth = check.recursive ? '' : ' -maxdepth 1'
+  const name = check.pattern?.trim() ? ` -name ${shellQuote(check.pattern.trim())}` : ''
+  return `-mindepth 1${depth} -type f${name}`
+}
+
+/**
+ * fileSize prints "F<TAB>bytes" for a file, or for a directory
+ * "D<TAB>files<TAB>failing<TAB>smallest<TAB>largest<TAB>smallest name<TAB>largest name".
+ */
+function sizeCommand(check: CoreCheck): string {
+  const op = check.operator ?? 'eq'
+  const limit = expectedBytes(check) ?? -1
+  const fails = `(op=="eq"&&$1!=t)||(op=="gte"&&$1<t)||(op=="lte"&&$1>t)`
+  const awk =
+    `awk -F'\\t' -v op=${op} -v t=${limit} ` +
+    `'NR==1{lo=hi=$1;lf=hf=$2} $1<lo{lo=$1;lf=$2} $1>hi{hi=$1;hf=$2} {if(${fails})bad++} ` +
+    `END{printf "D\\t%d\\t%d\\t%s\\t%s\\t%s\\t%s\\n",NR,bad,lo,hi,lf,hf}'`
+  return [
+    `p=${quotePath(check.path)}`,
+    `if [ -f "$p" ]; then printf 'F\\t%s\\n' "$(stat -c %s -- "$p")"`,
+    `elif [ -d "$p" ]; then find "$p" ${findFiles(check)} -printf '%s\\t%P\\n' | ${awk}`,
+    `else echo ${MISSING}; fi`
+  ].join('; ')
+}
 
 export function buildCommand(check: CoreCheck): string {
   if (check.type === 'checksum') {
-    const { tool, fields } = HASH_TOOLS[check.algorithm ?? 'cksum']
+    const tool = HASH_TOOLS[check.algorithm ?? 'cksum']
     return [
       `p=${quotePath(check.path)}`,
-      `if [ -f "$p" ]; then ${tool} -- "$p" | cut -d' ' -f${fields}`,
-      `elif [ -d "$p" ]; then cd "$p" && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 -r ${tool} -- | ${tool} | cut -d' ' -f${fields}`,
+      `if [ -f "$p" ]; then ${tool} -- "$p" | cut -d' ' -f1`,
+      `elif [ -d "$p" ]; then cd "$p" && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 -r ${tool} -- | ${tool} | cut -d' ' -f1`,
       `else echo ${MISSING}; fi`
     ].join('; ')
   }
-  const depth = check.recursive ? '' : ' -maxdepth 1'
-  const name = check.pattern?.trim() ? ` -name ${shellQuote(check.pattern.trim())}` : ''
+  if (check.type === 'fileSize') return sizeCommand(check)
   return [
     `d=${quotePath(check.path)}`,
-    `if [ -d "$d" ]; then find "$d" -mindepth 1${depth} -type f${name} -printf . | wc -c`,
+    `if [ -d "$d" ]; then find "$d" ${findFiles(check)} -printf . | wc -c`,
     `else echo ${MISSING}; fi`
   ].join('; ')
+}
+
+type SizeOutput =
+  | { kind: 'file'; bytes: number }
+  | { kind: 'dir'; files: number; failing: number; smallest: number; largest: number; smallestName: string; largestName: string }
+
+function parseSize(actual: string): SizeOutput | null {
+  const [tag, ...f] = actual.split('\t')
+  if (tag === 'F' && /^\d+$/.test(f[0] ?? '')) return { kind: 'file', bytes: Number(f[0]) }
+  if (tag !== 'D' || !/^\d+$/.test(f[0] ?? '')) return null
+  return {
+    kind: 'dir',
+    files: Number(f[0]),
+    failing: Number(f[1] || 0),
+    smallest: Number(f[2] || 0),
+    largest: Number(f[3] || 0),
+    smallestName: f[4] ?? '',
+    largestName: f[5] ?? ''
+  }
+}
+
+function sizeSummary(s: SizeOutput): string {
+  if (s.kind === 'file') return formatBytes(s.bytes)
+  if (s.files === 0) return 'no matching files'
+  const range = s.smallest === s.largest ? formatBytes(s.smallest) : `${formatBytes(s.smallest)} to ${formatBytes(s.largest)}`
+  return `${s.files} file(s), ${range}`
+}
+
+function judgeSize(check: CoreCheck, actual: string, at: number): CheckResult {
+  const s = parseSize(actual)
+  const base = { checkId: check.id, at }
+  if (!s) return { ...base, state: 'error', actual, message: 'Unexpected output' }
+  const shown = sizeSummary(s)
+  const expected = expectedBytes(check)
+  if (expected === undefined) return { ...base, state: 'error', actual: shown, message: 'No expected size set' }
+  const op = check.operator ?? 'eq'
+  const want = `${OPERATOR_SIGN[op]} ${formatBytes(expected)}`
+  if (s.kind === 'file') {
+    const ok = op === 'eq' ? s.bytes === expected : op === 'gte' ? s.bytes >= expected : s.bytes <= expected
+    return { ...base, state: ok ? 'pass' : 'fail', actual: shown, message: ok ? undefined : `${shown}, expected ${want}` }
+  }
+  if (s.files === 0) return { ...base, state: 'fail', actual: shown, message: 'No matching files' }
+  if (s.failing === 0) return { ...base, state: 'pass', actual: shown }
+  const small = op === 'gte' || (op === 'eq' && s.smallest !== expected)
+  const [name, bytes] = small ? [s.smallestName, s.smallest] : [s.largestName, s.largest]
+  return {
+    ...base,
+    state: 'fail',
+    actual: shown,
+    message: `${s.failing} of ${s.files} file(s) not ${want}, e.g. ${name} (${formatBytes(bytes)})`
+  }
+}
+
+/** The size to expect so that the device as it is now passes. */
+function capturedSize(check: CoreCheck, actual: string): ProbeResult {
+  const s = parseSize(actual)
+  if (!s) return { error: 'Unexpected output' }
+  if (s.kind === 'file') return { actual: String(s.bytes) }
+  if (s.files === 0) return { error: 'No matching files in the directory' }
+  const op = check.operator ?? 'eq'
+  if (op === 'gte') return { actual: String(s.smallest) }
+  if (op === 'lte') return { actual: String(s.largest) }
+  if (s.smallest !== s.largest)
+    return { error: `Files are ${formatBytes(s.smallest)} to ${formatBytes(s.largest)}; choose "at least" or "at most"` }
+  return { actual: String(s.smallest) }
 }
 
 function measure(res: ExecResult): { actual?: string; missing?: boolean; error?: string } {
@@ -69,6 +151,7 @@ function judge(check: CoreCheck, res: ExecResult): CheckResult {
   }
   const actual = m.actual!
 
+  if (check.type === 'fileSize') return judgeSize(check, actual, at)
   if (check.type === 'checksum') {
     const expected = check.expectedHash?.trim().toLowerCase()
     if (!expected) return { checkId: check.id, state: 'error', actual, message: 'No expected checksum set', at }
@@ -154,8 +237,7 @@ export class CheckRunner {
       this.publish(deviceId, results)
       // One at a time: sshd limits concurrent sessions per connection (MaxSessions, default 10).
       for (const check of checks) {
-        const res = await this.exec(deviceId, buildCommand(check), !!check.sudo, CHECK_TIMEOUT_MS)
-        const result = judge(check, res)
+        const result = await runCore(this.exec, deviceId, check)
         results = results.map((r) => (r.checkId === check.id ? result : r))
         this.publish(deviceId, results)
       }
@@ -168,7 +250,8 @@ export class CheckRunner {
   async probe(deviceId: string, check: CoreCheck): Promise<ProbeResult> {
     const m = measure(await this.exec(deviceId, buildCommand(check), !!check.sudo, CHECK_TIMEOUT_MS))
     if (m.missing) return { error: check.type === 'fileCount' ? 'Directory not found' : 'Path not found' }
-    return m.error ? { error: m.error } : { actual: m.actual }
+    if (m.error) return { error: m.error }
+    return check.type === 'fileSize' ? capturedSize(check, m.actual!) : { actual: m.actual }
   }
 
   private publishIdle(device: DeviceConfig): void {

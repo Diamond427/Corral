@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
-import type { AppConfig, DeviceChecks, DeviceStatus, VaultState } from '../../shared/types'
+import type { ActionRun, AppConfig, DeviceChecks, DeviceStatus, VaultState } from '../../shared/types'
+import ActionsPage from './ActionsPage'
 import { api } from './api'
 import ChecksPage from './ChecksPage'
 import Dashboard from './Dashboard'
@@ -15,6 +16,7 @@ type View =
   | { kind: 'device'; id: string }
   | { kind: 'programs' }
   | { kind: 'checks' }
+  | { kind: 'actions' }
   | { kind: 'settings' }
 
 export default function App(): React.JSX.Element {
@@ -22,6 +24,7 @@ export default function App(): React.JSX.Element {
   const [config, setConfig] = useState<AppConfig | null>(null)
   const [statuses, setStatuses] = useState<Record<string, DeviceStatus>>({})
   const [checkResults, setCheckResults] = useState<Record<string, DeviceChecks>>({})
+  const [actionRuns, setActionRuns] = useState<Record<string, ActionRun>>({})
   const [view, setView] = useState<View>({ kind: 'dashboard' })
   /** null: closed; '': adding a new device; otherwise the id of the device being edited. */
   const [dialog, setDialog] = useState<string | null>(null)
@@ -37,9 +40,12 @@ export default function App(): React.JSX.Element {
     void api.getCheckResults().then((list) => setCheckResults(Object.fromEntries(list.map((c) => [c.deviceId, c]))))
     const offStatus = api.onStatus((s) => setStatuses((prev) => ({ ...prev, [s.id]: s })))
     const offChecks = api.onCheckResults((c) => setCheckResults((prev) => ({ ...prev, [c.deviceId]: c })))
+    void api.getActionRuns().then((list) => setActionRuns(Object.fromEntries(list.map((r) => [r.deviceId, r]))))
+    const offActions = api.onActionRun((r) => setActionRuns((prev) => ({ ...prev, [r.deviceId]: r })))
     return () => {
       offStatus()
       offChecks()
+      offActions()
     }
   }, [vault?.unlocked])
 
@@ -65,6 +71,7 @@ export default function App(): React.JSX.Element {
     setConfig(null)
     setStatuses({})
     setCheckResults({})
+    setActionRuns({})
     setView({ kind: 'dashboard' })
     refreshVault()
   }
@@ -94,6 +101,9 @@ export default function App(): React.JSX.Element {
             <button className={view.kind === 'checks' ? 'active' : ''} onClick={() => setView({ kind: 'checks' })}>
               Checks
             </button>
+            <button className={view.kind === 'actions' ? 'active' : ''} onClick={() => setView({ kind: 'actions' })}>
+              Actions
+            </button>
             <button className={view.kind === 'settings' ? 'active' : ''} onClick={() => setView({ kind: 'settings' })}>
               Settings
             </button>
@@ -113,6 +123,7 @@ export default function App(): React.JSX.Element {
             <ProgramsPage config={config} onSave={save} onChecks={() => setView({ kind: 'checks' })} />
           )}
           {view.kind === 'checks' && <ChecksPage config={config} statuses={statuses} onSave={save} />}
+          {view.kind === 'actions' && <ActionsPage config={config} onSave={save} />}
           {view.kind === 'dashboard' && (
             <Dashboard
               config={config}
@@ -132,6 +143,7 @@ export default function App(): React.JSX.Element {
               buttons={config.buttons}
               source={config}
               checkResults={checkResults[device.id]}
+              actionRun={actionRuns[device.id]}
               onBack={() => setView({ kind: 'dashboard' })}
             />
           )}

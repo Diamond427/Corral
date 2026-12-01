@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
+import { indexActions } from '../../shared/actionTree'
 import { indexChecks, leaves, uniqueLeaves } from '../../shared/checkTree'
-import type { AppConfig, Check, Program } from '../../shared/types'
+import type { AppConfig, Program } from '../../shared/types'
 import Modal from './Modal'
 import { Hint, usePlaceholder } from './verbose'
 
@@ -13,6 +14,7 @@ interface Props {
 export default function ProgramsPage({ config, onSave, onChecks }: Props): React.JSX.Element {
   const [dialog, setDialog] = useState<{ program?: Program } | null>(null)
   const index = useMemo(() => indexChecks(config.checks), [config.checks])
+  const actions = useMemo(() => indexActions(config.actions), [config.actions])
 
   return (
     <div className="settings">
@@ -23,12 +25,12 @@ export default function ProgramsPage({ config, onSave, onChecks }: Props): React
       <Hint>
         <p className="muted small">
           A program is what you install on a Jetson. Pick each device's program when you add it on the dashboard (or with
-          Edit device… in its right-click menu); <b>Run checks</b> on a device runs its program's checks. Double-click a
-          program to edit it. Checks are defined on the{' '}
+          Edit device… in its right-click menu). A device's screen offers its program's checks and actions. Double-click a
+          program to edit it. Checks and actions are defined on the{' '}
           <button className="link" onClick={onChecks}>
             Checks
           </button>{' '}
-          page.
+          and Actions pages.
         </p>
       </Hint>
 
@@ -37,8 +39,12 @@ export default function ProgramsPage({ config, onSave, onChecks }: Props): React
       <div className="item-list">
         {config.programs.map((p) => {
           const devices = config.devices.filter((d) => d.programId === p.id)
-          const checks = p.checkIds.map((id) => index.get(id)).filter((c): c is Check => !!c)
-          const summary = checks.length > 0 ? checks.map((c) => c.name).join(', ') : 'No checks'
+          const checks = p.checkIds.map((id) => index.get(id)?.name).filter((n): n is string => !!n)
+          const acts = p.actionIds.map((id) => actions.get(id)?.name).filter((n): n is string => !!n)
+          const summary =
+            [checks.length > 0 && `Checks: ${checks.join(', ')}`, acts.length > 0 && `Actions: ${acts.join(', ')}`]
+              .filter(Boolean)
+              .join(' · ') || 'No checks or actions'
           return (
             <div
               key={p.id}
@@ -79,7 +85,7 @@ function ProgramDialog(props: {
 }): React.JSX.Element {
   const { config, onSave, onClose } = props
   const [original] = useState(props.program)
-  const [initial] = useState<Program>(() => original ?? { id: crypto.randomUUID(), name: '', checkIds: [] })
+  const [initial] = useState<Program>(() => original ?? { id: crypto.randomUUID(), name: '', checkIds: [], actionIds: [] })
   const [draft, setDraft] = useState(initial)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
@@ -89,18 +95,13 @@ function ProgramDialog(props: {
   useEffect(() => nameRef.current?.focus(), [])
 
   const index = indexChecks(config.checks)
+  const actions = indexActions(config.actions)
   const devices = config.devices.filter((d) => original && d.programId === original.id)
-  const available = config.checks.filter((c) => !draft.checkIds.includes(c.id))
   const dirty = JSON.stringify(draft) !== JSON.stringify(initial)
 
   const update = (patch: Partial<Program>): void => {
     setDraft((p) => ({ ...p, ...patch }))
     setError('')
-  }
-  const move = (i: number, delta: number): void => {
-    const ids = [...draft.checkIds]
-    ;[ids[i], ids[i + delta]] = [ids[i + delta], ids[i]]
-    update({ checkIds: ids })
   }
   const close = (): void => {
     if (!dirty || confirm('Discard your changes?')) onClose()
@@ -180,49 +181,91 @@ function ProgramDialog(props: {
         )}
       </div>
 
-      <ul className="program-checks">
-        {draft.checkIds.length === 0 && <li className="muted small">No checks yet.</li>}
-        {draft.checkIds.map((id, i) => {
+      <h4 className="dialog-section">Checks</h4>
+      <LinkList
+        kind="check"
+        ids={draft.checkIds}
+        all={config.checks}
+        detail={(id) => {
           const check = index.get(id)
-          const count = check ? uniqueLeaves(leaves(check, index)).length : 0
-          return (
-            <li key={id}>
-              <span className="badge">Check</span>
-              <b>{check?.name ?? '(deleted check)'}</b>
-              <span className="muted small">{count} core check(s)</span>
-              <div className="spacer" />
-              <button title="Move up" disabled={i === 0} onClick={() => move(i, -1)}>
-                ↑
-              </button>
-              <button title="Move down" disabled={i === draft.checkIds.length - 1} onClick={() => move(i, 1)}>
-                ↓
-              </button>
-              <button className="danger" onClick={() => update({ checkIds: draft.checkIds.filter((x) => x !== id) })}>
-                Remove
-              </button>
-            </li>
-          )
-        })}
-      </ul>
+          return `${check ? uniqueLeaves(leaves(check, index)).length : 0} core check(s)`
+        }}
+        onChange={(checkIds) => update({ checkIds })}
+      />
 
+      <h4 className="dialog-section">Actions</h4>
+      <Hint>
+        <p className="muted small">These become buttons on the screen of each device with this program.</p>
+      </Hint>
+      <LinkList
+        kind="action"
+        ids={draft.actionIds}
+        all={config.actions}
+        detail={(id) => `${actions.get(id)?.steps.length ?? 0} step(s)`}
+        onChange={(actionIds) => update({ actionIds })}
+      />
+    </Modal>
+  )
+}
+
+/** An ordered list of checks or actions, with a dropdown to add more. */
+function LinkList(props: {
+  kind: 'check' | 'action'
+  ids: string[]
+  all: { id: string; name: string }[]
+  detail(id: string): string
+  onChange(ids: string[]): void
+}): React.JSX.Element {
+  const { kind, ids, all, detail, onChange } = props
+  const byId = new Map(all.map((x) => [x.id, x]))
+  const available = all.filter((x) => !ids.includes(x.id))
+  const page = kind === 'check' ? 'Checks' : 'Actions'
+  const move = (i: number, delta: number): void => {
+    const next = [...ids]
+    ;[next[i], next[i + delta]] = [next[i + delta], next[i]]
+    onChange(next)
+  }
+  return (
+    <>
+      <ul className="program-checks">
+        {ids.length === 0 && <li className="muted small">No {kind}s yet.</li>}
+        {ids.map((id, i) => (
+          <li key={id}>
+            <span className={`badge ${kind === 'action' ? 'action-badge' : ''}`}>{kind === 'check' ? 'Check' : 'Action'}</span>
+            <b>{byId.get(id)?.name ?? `(deleted ${kind})`}</b>
+            <span className="muted small">{detail(id)}</span>
+            <div className="spacer" />
+            <button title="Move up" disabled={i === 0} onClick={() => move(i, -1)}>
+              ↑
+            </button>
+            <button title="Move down" disabled={i === ids.length - 1} onClick={() => move(i, 1)}>
+              ↓
+            </button>
+            <button className="danger" onClick={() => onChange(ids.filter((x) => x !== id))}>
+              Remove
+            </button>
+          </li>
+        ))}
+      </ul>
       <select
+        className={`add-${kind}`}
         value=""
         disabled={available.length === 0}
-        onChange={(e) => e.target.value && update({ checkIds: [...draft.checkIds, e.target.value] })}
+        onChange={(e) => e.target.value && onChange([...ids, e.target.value])}
       >
         <option value="">
-          {config.checks.length === 0
-            ? 'Define checks on the Checks page first'
+          {all.length === 0
+            ? `Define ${kind}s on the ${page} page first`
             : available.length === 0
-              ? 'All checks are already added'
-              : '+ Add check…'}
+              ? `All ${kind}s are already added`
+              : `+ Add ${kind}…`}
         </option>
-        {available.map((c) => (
-          <option key={c.id} value={c.id}>
-            {c.name}
+        {available.map((x) => (
+          <option key={x.id} value={x.id}>
+            {x.name}
           </option>
         ))}
       </select>
-    </Modal>
+    </>
   )
 }
