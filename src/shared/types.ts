@@ -3,6 +3,7 @@ export type AuthMethod = 'default' | 'custom' | 'key'
 
 export interface DeviceConfig {
   id: string
+  /** Always derived from the host: the last byte of the IP address. */
   name: string
   host: string
   port: number
@@ -36,11 +37,11 @@ export type CoreType = 'checksum' | 'fileCount'
 export type HashAlgorithm = 'cksum' | 'md5' | 'sha256'
 export type CountOperator = 'eq' | 'gte' | 'lte'
 
-/** Something actually measured on the device. Lives inside exactly one check. */
+/** Something actually measured on the device: a check of its own, or part of exactly one group. */
 export interface CoreCheck {
   kind: 'core'
   id: string
-  /** Optional; the UI falls back to the type and path. */
+  /** Required for a check of its own; optional inside a group, where the UI falls back to the type and path. */
   name: string
   type: CoreType
   /** checksum: a file, or a directory (hash over all files inside). fileCount: a directory. */
@@ -66,17 +67,20 @@ export interface CheckRef {
 export type CheckPart = CoreCheck | CheckRef
 
 /** A named check made of core checks and other checks. Passes when everything inside passes. */
-export interface Check {
+export interface CheckGroup {
+  kind: 'group'
   id: string
   name: string
   items: CheckPart[]
 }
 
+/** An entry on the Checks page. */
+export type Check = CoreCheck | CheckGroup
+
 /** What is installed on a device; running checks on the device runs its program's checks. */
 export interface Program {
   id: string
   name: string
-  description?: string
   checkIds: string[]
 }
 
@@ -103,6 +107,8 @@ export interface ProbeResult {
 
 export interface AppConfig {
   pollIntervalMs: number
+  /** Show instructions, examples and long placeholders. */
+  verbose: boolean
   checks: Check[]
   programs: Program[]
   defaultUsername: string
@@ -119,25 +125,15 @@ export interface VaultState {
   unlocked: boolean
 }
 
-export type ConnState = 'connecting' | 'online' | 'offline' | 'error'
+/** From a TCP check of the SSH port; 'connecting' until the first check finishes. */
+export type ConnState = 'connecting' | 'online' | 'offline'
 
 export interface DeviceStatus {
   id: string
   state: ConnState
+  /** Last SSH login problem (auth, host key), shown on the device screen. */
   error?: string
   lastSeen?: number
-  hostname?: string
-  model?: string
-  l4t?: string
-  uptimeSec?: number
-  load1?: number
-  cpuPercent?: number
-  gpuPercent?: number
-  memUsedMB?: number
-  memTotalMB?: number
-  diskUsedPercent?: number
-  temps?: Record<string, number>
-  maxTempC?: number
 }
 
 export interface ExecResult {
@@ -166,7 +162,6 @@ export interface JetsonApi {
   runChecks(deviceId?: string): Promise<void>
   /** Measures a core check's current value on a device without judging it, to capture the expected value. */
   probeCheck(deviceId: string, check: CoreCheck): Promise<ProbeResult>
-  reconnect(deviceId: string): Promise<void>
   forgetHostKey(deviceId: string): Promise<void>
   openShell(deviceId: string, cols: number, rows: number): Promise<string>
   writeShell(sessionId: string, data: string): void
@@ -176,8 +171,7 @@ export interface JetsonApi {
   onShellExit(cb: (sessionId: string, reason: string) => void): () => void
   openConfigFolder(): Promise<void>
   pickKeyFile(): Promise<string | null>
-  /** Shows a save dialog and writes the text. Returns false if cancelled. */
-  saveJsonFile(defaultName: string, content: string): Promise<boolean>
-  /** Shows an open dialog and returns the file's text, or null if cancelled. */
-  openJsonFile(): Promise<string | null>
+  /** Where checks and programs are stored (next to the executable). */
+  checksFilePath(): Promise<string>
+  showChecksFile(): Promise<void>
 }

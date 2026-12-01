@@ -1,14 +1,16 @@
 import fs from 'node:fs'
 import path from 'node:path'
-import { normalizeChecks, normalizePrograms } from '../shared/checkTree'
+import { CHECKS_FORMAT, normalizeChecks, normalizePrograms } from '../shared/checkTree'
 import type { AppConfig, Check, CustomButton, DeviceConfig, Program } from '../shared/types'
-import { configDir } from './paths'
+import { nameFromHost } from '../shared/naming'
+import { checksFilePath, configDir } from './paths'
 import { getSecrets, isUnlocked, updateSecrets } from './vault'
 
 type StoredDevice = Omit<DeviceConfig, 'password' | 'hasPassword'>
 
 interface StoredConfig {
   pollIntervalMs: number
+  verbose: boolean
   defaultUsername: string
   devices: StoredDevice[]
   buttons: CustomButton[]
@@ -25,6 +27,7 @@ const DEFAULT_BUTTONS: CustomButton[] = [
 
 const DEFAULT_CONFIG: StoredConfig = {
   pollIntervalMs: 3000,
+  verbose: false,
   defaultUsername: 'nvidia',
   devices: [],
   buttons: DEFAULT_BUTTONS,
@@ -32,52 +35,91 @@ const DEFAULT_CONFIG: StoredConfig = {
   programs: []
 }
 
-/** Drops links to deleted checks and programs. */
+/**
+ * Drops program links to deleted checks. A device's program id is kept even if that program is missing (for example
+ * when the checks file is not next to this copy of the exe), so assignments come back once the file is there.
+ */
 function consistent(config: StoredConfig): StoredConfig {
-  const programs = normalizePrograms(config.programs, config.checks)
-  const programIds = new Set(programs.map((p) => p.id))
-  const devices = config.devices.map((d) =>
-    d.programId && !programIds.has(d.programId) ? { ...d, programId: undefined } : d
-  )
-  return { ...config, programs, devices }
+  return {
+    ...config,
+    devices: config.devices.map((d) => ({ ...d, name: nameFromHost(d.host) })),
+    programs: normalizePrograms(config.programs, config.checks)
+  }
 }
 
 function configPath(): string {
   return path.join(configDir(), 'config.json')
 }
 
+/** A corrupt file throws on purpose: silently replacing it would wipe the user's settings. */
+function readJson(file: string): Record<string, unknown> {
+  try {
+    return JSON.parse(fs.readFileSync(file, 'utf-8')) as Record<string, unknown>
+  } catch (err) {
+    throw new Error(`${file} is not valid JSON:\n\n${(err as Error).message}`)
+  }
+}
+
+function writeAtomic(file: string, content: string): void {
+  fs.mkdirSync(path.dirname(file), { recursive: true })
+  const tmp = `${file}.tmp`
+  fs.writeFileSync(tmp, content, 'utf-8')
+  fs.renameSync(tmp, file)
+}
+
 let stored: StoredConfig = DEFAULT_CONFIG
+let writtenCatalog = ''
 
 export function loadConfig(): void {
-  if (!fs.existsSync(configPath())) {
-    stored = structuredClone(DEFAULT_CONFIG)
-    writeStored()
-    return
-  }
-  // A corrupt file throws here on purpose: silently replacing it would wipe the user's devices.
-  const raw = JSON.parse(fs.readFileSync(configPath(), 'utf-8')) as Partial<StoredConfig>
-  const checks = normalizeChecks(Array.isArray(raw.checks) ? raw.checks : [], (msg) =>
-    console.error('Skipping invalid check in config.json:', msg)
+  const hasConfig = fs.existsSync(configPath())
+  const raw = (hasConfig ? readJson(configPath()) : {}) as Partial<StoredConfig>
+  const hasCatalog = fs.existsSync(checksFilePath())
+  // Older versions kept checks and programs inside config.json; they move to the checks file on first start.
+  const catalog = hasCatalog ? readJson(checksFilePath()) : { checks: raw.checks, programs: raw.programs }
+  const checks = normalizeChecks(Array.isArray(catalog.checks) ? catalog.checks : [], (msg) =>
+    console.error('Skipping invalid check:', msg)
   )
   stored = consistent({
     pollIntervalMs: raw.pollIntervalMs ?? DEFAULT_CONFIG.pollIntervalMs,
+    verbose: raw.verbose === true,
     defaultUsername: raw.defaultUsername ?? DEFAULT_CONFIG.defaultUsername,
     devices: raw.devices ?? [],
     buttons: raw.buttons ?? DEFAULT_BUTTONS,
     checks,
-    programs: raw.programs ?? []
+    programs: (catalog.programs as Program[] | undefined) ?? []
   })
+  if (hasCatalog) writtenCatalog = catalogJson()
+  const migrate = !hasCatalog && (checks.length > 0 || stored.programs.length > 0)
+  if (!hasConfig || migrate) {
+    try {
+      writeStored()
+    } catch (err) {
+      console.error('Could not write settings:', (err as Error).message)
+    }
+  }
 }
 
+function catalogJson(): string {
+  const file = { format: CHECKS_FORMAT, version: 2, programs: stored.programs, checks: stored.checks }
+  return JSON.stringify(file, null, 2)
+}
+
+/** The checks file is written first, so a failure there never leaves config.json without the checks. */
 function writeStored(): void {
-  fs.mkdirSync(configDir(), { recursive: true })
-  fs.writeFileSync(configPath(), JSON.stringify(stored, null, 2), 'utf-8')
+  const catalog = catalogJson()
+  if (catalog !== writtenCatalog) {
+    writeAtomic(checksFilePath(), catalog)
+    writtenCatalog = catalog
+  }
+  const { checks: _checks, programs: _programs, ...settings } = stored
+  writeAtomic(configPath(), JSON.stringify(settings, null, 2))
 }
 
 export function getPublicConfig(): AppConfig {
   const secrets = isUnlocked() ? getSecrets() : undefined
   return {
     pollIntervalMs: stored.pollIntervalMs,
+    verbose: stored.verbose,
     defaultUsername: stored.defaultUsername,
     hasDefaultPassword: !!secrets?.defaultPassword,
     buttons: stored.buttons,
@@ -87,7 +129,7 @@ export function getPublicConfig(): AppConfig {
   }
 }
 
-/** Writes non-secret settings to config.json and passwords to the encrypted vault. */
+/** Writes checks and programs to the checks file, other settings to config.json, passwords to the encrypted vault. */
 export function saveConfig(next: AppConfig): AppConfig {
   updateSecrets((secrets) => {
     if (next.defaultPassword !== undefined) secrets.defaultPassword = next.defaultPassword || undefined
@@ -100,8 +142,10 @@ export function saveConfig(next: AppConfig): AppConfig {
     for (const id of Object.keys(secrets.devices)) if (!keep.has(id)) delete secrets.devices[id]
   })
 
+  const previous = stored
   stored = consistent({
     pollIntervalMs: Math.max(1000, Math.round(next.pollIntervalMs) || DEFAULT_CONFIG.pollIntervalMs),
+    verbose: next.verbose === true,
     defaultUsername: next.defaultUsername.trim(),
     buttons: next.buttons,
     checks: normalizeChecks(next.checks, (msg) => {
@@ -110,7 +154,12 @@ export function saveConfig(next: AppConfig): AppConfig {
     programs: next.programs,
     devices: next.devices.map(({ password: _password, hasPassword: _hasPassword, ...d }) => d)
   })
-  writeStored()
+  try {
+    writeStored()
+  } catch (err) {
+    stored = previous
+    throw new Error(`Could not save: ${(err as Error).message}`)
+  }
   return getPublicConfig()
 }
 

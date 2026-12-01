@@ -81,6 +81,7 @@ for (let i = 0; i < count; i++) {
   const server = new Server({ hostKeys: [hostKey] }, (client) => {
     client
       .on('authentication', (ctx) => {
+        if (ctx.method !== 'none') console.log(`mock jetson ${i + 1}: login attempt (${ctx.method})`)
         if (ctx.method === 'publickey') return ctx.accept()
         if (ctx.method === 'password') return ctx.password === password ? ctx.accept() : ctx.reject()
         if (ctx.method === 'keyboard-interactive') {

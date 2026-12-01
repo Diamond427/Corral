@@ -166,7 +166,10 @@ code,
   background: var(--ok);
 }
 .dot.offline {
-  background: #555c69;
+  background: var(--crit);
+}
+.dot.connecting {
+  background: #f0c560;
 }
 main {
   flex: 1;
@@ -237,21 +240,50 @@ main {
 .card.verdict-running {
   border-left-color: var(--warn);
 }
-.card.offline,
-.card.error {
-  opacity: 0.75;
-}
-.card.selected {
-  outline: 2px solid var(--blue);
-}
 .card-head {
   display: flex;
   align-items: center;
   gap: 8px;
 }
-.card-title {
+.card .name {
+  font-size: 16px;
+}
+.card-program {
   flex: 1;
   min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.card-line {
+  display: flex;
+  gap: 6px;
+  min-width: 0;
+}
+.card-line-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.context-menu {
+  position: fixed;
+  z-index: 20;
+  min-width: 170px;
+  display: flex;
+  flex-direction: column;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 4px;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.45);
+}
+.context-menu button {
+  border: none;
+  background: none;
+  text-align: left;
+}
+.context-menu button:hover:not(:disabled) {
+  background: var(--panel-2);
 }
 .name {
   font-weight: 600;
@@ -320,10 +352,6 @@ main {
   color: var(--warn);
 }
 
-.check-editor.disabled,
-.check-group.disabled {
-  opacity: 0.6;
-}
 .check-group {
   border-left: 3px solid var(--blue);
 }
@@ -335,18 +363,9 @@ main {
 .group-children > .panel {
   background: var(--panel-2);
 }
-.group-meta {
-  margin-bottom: 4px;
-}
 .group-badge {
   background: #1d2a40;
   color: var(--blue);
-}
-.twisty {
-  border: none;
-  background: none;
-  padding: 0 4px;
-  width: 22px;
 }
 .ref-row {
   padding: 8px 16px;
@@ -423,10 +442,6 @@ main {
   border-radius: 6px;
   padding: 6px 10px;
 }
-input.grow {
-  flex: 1;
-  max-width: 480px;
-}
 .check.group .check-name {
   font-weight: 600;
 }
@@ -445,16 +460,6 @@ input.grow {
 }
 .row.wrap {
   flex-wrap: wrap;
-}
-.chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  background: var(--panel-2);
-  border: 1px solid var(--border);
-  border-radius: 12px;
-  padding: 1px 10px 1px 6px;
-  font-size: 12px;
 }
 input.left {
   justify-self: start;
@@ -490,6 +495,115 @@ input.left {
 .modal-body {
   overflow: auto;
   padding: 8px 16px 16px;
+}
+.modal-foot {
+  display: flex;
+  gap: 8px;
+  padding: 10px 16px;
+  border-top: 1px solid var(--border);
+}
+.device-dialog {
+  width: min(560px, 92vw);
+}
+.device-dialog .modal-body {
+  padding-top: 16px;
+}
+.device-dialog .form-grid {
+  grid-template-columns: 110px 1fr;
+}
+.device-dialog .form-grid .narrow {
+  width: 90px;
+}
+.advanced-toggle {
+  margin: 12px 0 8px;
+  padding: 0;
+  text-decoration: none;
+}
+.dialog-error {
+  margin-top: 12px;
+}
+.fab {
+  position: fixed;
+  right: 28px;
+  bottom: 28px;
+  width: 56px;
+  height: 56px;
+  border-radius: 50%;
+  padding: 0;
+  font-size: 30px;
+  line-height: 1;
+  background: var(--accent-dim);
+  border-color: var(--accent);
+  color: #fff;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.45);
+  z-index: 5;
+}
+.fab:hover:not(:disabled) {
+  background: var(--accent);
+}
+button.icon {
+  border: none;
+  background: none;
+  padding: 2px 6px;
+  color: var(--muted);
+}
+button.icon:hover:not(:disabled) {
+  background: var(--panel-2);
+  color: var(--text);
+}
+.dashboard .grid,
+.settings {
+  padding-bottom: 96px;
+}
+.item-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 14px;
+}
+.item-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-top: 0;
+  padding: 8px 14px;
+  user-select: none;
+}
+.item-row:hover {
+  border-color: #3d4452;
+}
+.item-name {
+  white-space: nowrap;
+}
+.item-summary {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.item-row .used-by {
+  max-width: 360px;
+}
+.check-dialog .modal-body,
+.program-dialog .modal-body {
+  padding-top: 16px;
+}
+.program-dialog {
+  width: min(640px, 92vw);
+}
+.program-dialog .form-grid {
+  grid-template-columns: 110px 1fr;
+}
+.check-dialog .core-fields {
+  margin-top: 8px;
+}
+.check-dialog .group-children {
+  margin-top: 14px;
+}
+.modal-foot .dialog-error {
+  margin: 0;
+  align-self: center;
 }
 .modal-body details {
   border-bottom: 1px solid var(--border);

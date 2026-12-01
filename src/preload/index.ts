@@ -23,7 +23,6 @@ const api: JetsonApi = {
   onCheckResults: (cb) => subscribe<[DeviceChecks]>('checks:update', cb),
   runChecks: (id) => ipcRenderer.invoke('checks:run', id),
   probeCheck: (id, check) => ipcRenderer.invoke('checks:probe', id, check),
-  reconnect: (id) => ipcRenderer.invoke('device:reconnect', id),
   forgetHostKey: (id) => ipcRenderer.invoke('device:forgetHostKey', id),
   openShell: (id, cols, rows) => ipcRenderer.invoke('shell:open', id, cols, rows),
   writeShell: (sid, data) => ipcRenderer.send('shell:write', sid, data),
@@ -33,8 +32,8 @@ const api: JetsonApi = {
   onShellExit: (cb) => subscribe<[string, string]>('shell:exit', cb),
   openConfigFolder: () => ipcRenderer.invoke('app:openConfigFolder'),
   pickKeyFile: () => ipcRenderer.invoke('app:pickKeyFile'),
-  saveJsonFile: (name, content) => ipcRenderer.invoke('app:saveJson', name, content),
-  openJsonFile: () => ipcRenderer.invoke('app:openJson')
+  checksFilePath: () => ipcRenderer.invoke('app:checksFilePath'),
+  showChecksFile: () => ipcRenderer.invoke('app:showChecksFile')
 }
 
 contextBridge.exposeInMainWorld('api', api)

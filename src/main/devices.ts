@@ -1,15 +1,16 @@
 import fs from 'node:fs'
+import net from 'node:net'
 import { randomUUID } from 'node:crypto'
 import { Client, type ClientChannel, type ConnectConfig } from 'ssh2'
 import type { AppConfig, DeviceConfig, DeviceStatus, ExecResult } from '../shared/types'
 import { getDevicePassword } from './config'
 import { forgetHostKey, verifyHostKey } from './knownHosts'
 import { shellQuote } from './shell'
-import { parseStatus, STATUS_SCRIPT, type CpuSample } from './status'
 
 const MAX_OUTPUT = 1_000_000
-const MIN_BACKOFF = 2000
-const MAX_BACKOFF = 30000
+const PORT_TIMEOUT_MS = 2000
+/** An SSH session nobody is using is closed after this long. */
+const IDLE_CLOSE_MS = 60_000
 
 export interface ShellSink {
   onData(data: string): void
@@ -23,18 +24,38 @@ interface ShellSession {
   closed: boolean
 }
 
+const failed = (error: string, started = Date.now()): ExecResult => ({
+  code: null,
+  stdout: '',
+  stderr: '',
+  durationMs: Date.now() - started,
+  error
+})
+
+/** Reachability only: a TCP connect to the SSH port, closed at once. No login is attempted. */
+function portOpen(host: string, port: number): Promise<boolean> {
+  return new Promise((resolve) => {
+    const socket = net.connect({ host, port })
+    const done = (ok: boolean): void => {
+      socket.destroy()
+      resolve(ok)
+    }
+    socket.setTimeout(PORT_TIMEOUT_MS, () => done(false))
+    socket.once('connect', () => done(true))
+    socket.once('error', () => done(false))
+  })
+}
+
 class DeviceConnection {
   status: DeviceStatus
   private client: Client | null = null
+  private connecting: Promise<Client> | null = null
   private pollTimer: NodeJS.Timeout | null = null
-  private reconnectTimer: NodeJS.Timeout | null = null
-  private backoff = MIN_BACKOFF
-  private polling = false
+  private idleTimer: NodeJS.Timeout | null = null
+  private probing = false
   private stopped = false
-  private hostKeyRejected = false
-  /** Auth or host-key failures: retrying won't help and may trip fail2ban. */
-  private fatal = false
-  private prevCpu: CpuSample | undefined
+  /** Open shells plus running commands; the session closes when this drops to zero for a while. */
+  private users = 0
 
   constructor(
     readonly cfg: DeviceConfig,
@@ -42,40 +63,31 @@ class DeviceConnection {
     private emit: (s: DeviceStatus) => void,
     private onDisconnect: () => void
   ) {
-    this.status = { id: cfg.id, state: 'offline' }
+    this.status = { id: cfg.id, state: 'connecting' }
   }
 
   get hostPort(): string {
     return `${this.cfg.host}:${this.cfg.port}`
   }
 
-  private get readyClient(): Client | null {
-    return this.status.state === 'online' ? this.client : null
-  }
-
   start(): void {
     this.stopped = false
-    this.connect()
+    void this.probe()
+    this.pollTimer = setInterval(() => void this.probe(), this.pollIntervalMs)
   }
 
   stop(): void {
     this.stopped = true
-    this.clearTimers()
-    this.client?.end()
-    this.client = null
-  }
-
-  reconnect(): void {
-    this.stop()
-    this.backoff = MIN_BACKOFF
-    this.start()
-  }
-
-  private clearTimers(): void {
     if (this.pollTimer) clearInterval(this.pollTimer)
-    if (this.reconnectTimer) clearTimeout(this.reconnectTimer)
     this.pollTimer = null
-    this.reconnectTimer = null
+    this.closeSession()
+  }
+
+  /** Drops the SSH session (the next use logs in again) and re-checks the port now. */
+  reconnect(): void {
+    this.closeSession()
+    this.update({ error: undefined })
+    void this.probe()
   }
 
   private update(patch: Partial<DeviceStatus>): void {
@@ -83,7 +95,47 @@ class DeviceConnection {
     this.emit(this.status)
   }
 
-  private connect(): void {
+  private async probe(): Promise<void> {
+    if (this.probing) return
+    this.probing = true
+    try {
+      const open = await portOpen(this.cfg.host, this.cfg.port || 22)
+      if (this.stopped) return
+      const state = open ? 'online' : 'offline'
+      if (state !== this.status.state) this.update({ state, lastSeen: open ? Date.now() : this.status.lastSeen })
+      else if (open) this.status = { ...this.status, lastSeen: Date.now() }
+    } finally {
+      this.probing = false
+    }
+  }
+
+  private closeSession(): void {
+    if (this.idleTimer) clearTimeout(this.idleTimer)
+    this.idleTimer = null
+    const client = this.client
+    this.client = null
+    this.connecting = null
+    client?.end()
+  }
+
+  private acquire(): void {
+    this.users++
+    if (this.idleTimer) clearTimeout(this.idleTimer)
+    this.idleTimer = null
+  }
+
+  private release(): void {
+    this.users = Math.max(0, this.users - 1)
+    if (this.users > 0 || !this.client) return
+    this.idleTimer = setTimeout(() => this.closeSession(), IDLE_CLOSE_MS)
+  }
+
+  /** Logs in on first use and reuses the session while it is open. */
+  private session(): Promise<Client> {
+    if (this.client) return Promise.resolve(this.client)
+    if (this.connecting) return this.connecting
+
+    let password: string | undefined
     const options: ConnectConfig = {
       host: this.cfg.host,
       port: this.cfg.port || 22,
@@ -91,15 +143,8 @@ class DeviceConnection {
       readyTimeout: 8000,
       keepaliveInterval: 5000,
       keepaliveCountMax: 3,
-      hostHash: 'sha256',
-      hostVerifier: (hash: string) => {
-        const ok = verifyHostKey(this.hostPort, hash)
-        if (!ok) this.hostKeyRejected = true
-        return ok
-      }
+      hostHash: 'sha256'
     }
-
-    let password: string | undefined
     try {
       if (!this.cfg.username) throw new Error('No username (set a default username in Settings)')
       if (this.cfg.auth === 'key') {
@@ -107,130 +152,124 @@ class DeviceConnection {
         options.privateKey = fs.readFileSync(this.cfg.privateKeyPath)
       } else {
         password = getDevicePassword(this.cfg)
-        if (!password) {
-          throw new Error(this.cfg.auth === 'default' ? 'No default password set in Settings' : 'No password stored')
-        }
+        if (!password) throw new Error(this.cfg.auth === 'default' ? 'No default password set in Settings' : 'No password stored')
         options.password = password
         options.tryKeyboard = true
       }
     } catch (err) {
-      this.update({ state: 'error', error: (err as Error).message })
-      return
+      this.update({ error: (err as Error).message })
+      return Promise.reject(err)
     }
 
-    this.hostKeyRejected = false
-    this.fatal = false
-    this.update({ state: 'connecting', error: undefined })
+    let hostKeyRejected = false
+    options.hostVerifier = (hash: string) => {
+      const ok = verifyHostKey(this.hostPort, hash)
+      if (!ok) hostKeyRejected = true
+      return ok
+    }
+
     const client = new Client()
-    this.client = client
-
-    client.on('keyboard-interactive', (_name, _instructions, _lang, prompts, finish) => {
-      finish(prompts.map(() => password ?? ''))
+    const attempt = new Promise<Client>((resolve, reject) => {
+      client.on('keyboard-interactive', (_name, _instructions, _lang, prompts, finish) => {
+        finish(prompts.map(() => password ?? ''))
+      })
+      client.once('ready', () => {
+        if (this.connecting !== attempt) {
+          client.end()
+          return reject(new Error('Connection was closed'))
+        }
+        this.client = client
+        this.connecting = null
+        this.update({ error: undefined })
+        resolve(client)
+      })
+      client.on('error', (err: Error & { level?: string }) => {
+        const message = hostKeyRejected
+          ? 'Host key changed. If this Jetson was reflashed, use "Forget host key".'
+          : err.level === 'client-authentication'
+            ? 'Authentication failed'
+            : err.message
+        if (this.connecting === attempt) {
+          this.connecting = null
+          this.update({ error: message })
+        }
+        reject(new Error(message))
+      })
+      client.on('close', () => {
+        if (this.connecting === attempt) this.connecting = null
+        if (this.client !== client) return
+        this.client = null
+        this.onDisconnect()
+      })
     })
-
-    client.on('ready', () => {
-      this.backoff = MIN_BACKOFF
-      this.prevCpu = undefined
-      this.update({ state: 'online', error: undefined })
-      void this.poll()
-      this.pollTimer = setInterval(() => void this.poll(), this.pollIntervalMs)
-    })
-
-    client.on('error', (err: Error & { level?: string }) => {
-      if (this.hostKeyRejected) {
-        this.fatal = true
-        this.status = { ...this.status, error: 'Host key changed. If this Jetson was reflashed, use "Forget host key".' }
-      } else {
-        this.fatal = err.level === 'client-authentication'
-        this.status = { ...this.status, error: this.fatal ? 'Authentication failed' : err.message }
-      }
-    })
-
-    client.on('close', () => {
-      if (this.client !== client) return
-      this.client = null
-      this.clearTimers()
-      this.onDisconnect()
-      this.update({ state: this.fatal ? 'error' : 'offline' })
-      if (!this.stopped && !this.fatal) {
-        this.reconnectTimer = setTimeout(() => this.connect(), this.backoff)
-        this.backoff = Math.min(this.backoff * 2, MAX_BACKOFF)
-      }
-    })
-
+    this.connecting = attempt
     client.connect(options)
-  }
-
-  private async poll(): Promise<void> {
-    if (this.polling || !this.readyClient) return
-    this.polling = true
-    try {
-      const res = await this.exec(STATUS_SCRIPT, 10000)
-      if (res.code === 0 || res.stdout) {
-        const { status, cpu } = parseStatus(res.stdout, this.prevCpu)
-        this.prevCpu = cpu
-        this.update({ ...status, lastSeen: Date.now() })
-      }
-    } finally {
-      this.polling = false
-    }
+    return attempt
   }
 
   /** With `sudo`, runs the command as root and answers sudo's prompt with the stored password. */
   execAsRoot(command: string, timeoutMs = 60000): Promise<ExecResult> {
     const password = getDevicePassword(this.cfg)
-    if (!password) {
-      return Promise.resolve({ code: null, stdout: '', stderr: '', durationMs: 0, error: 'No password stored for sudo' })
-    }
+    if (!password) return Promise.resolve(failed('No password stored for sudo'))
     return this.exec(`sudo -S -k -p '' sh -c ${shellQuote(command)}`, timeoutMs, password + '\n')
   }
 
-  exec(command: string, timeoutMs = 60000, stdin?: string): Promise<ExecResult> {
+  async exec(command: string, timeoutMs = 60000, stdin?: string): Promise<ExecResult> {
     const started = Date.now()
-    const client = this.readyClient
-    if (!client) {
-      return Promise.resolve({ code: null, stdout: '', stderr: '', durationMs: 0, error: 'Device is not connected' })
-    }
-    return new Promise((resolve) => {
-      client.exec(command, (err, stream) => {
-        if (err) {
-          resolve({ code: null, stdout: '', stderr: '', durationMs: Date.now() - started, error: err.message })
-          return
-        }
-        let stdout = ''
-        let stderr = ''
-        let timedOut = false
-        const timer = setTimeout(() => {
-          timedOut = true
-          stream.close()
-        }, timeoutMs)
-        stream.on('data', (d: Buffer) => {
-          if (stdout.length < MAX_OUTPUT) stdout += d.toString('utf-8')
-        })
-        stream.stderr.on('data', (d: Buffer) => {
-          if (stderr.length < MAX_OUTPUT) stderr += d.toString('utf-8')
-        })
-        if (stdin !== undefined) stream.write(stdin)
-        stream.on('close', (code: number | null) => {
-          clearTimeout(timer)
-          resolve({
-            code: timedOut ? null : (code ?? null),
-            stdout,
-            stderr,
-            durationMs: Date.now() - started,
-            error: timedOut ? `Timed out after ${Math.round(timeoutMs / 1000)}s` : undefined
+    if (this.status.state !== 'online') return failed('Device is not reachable')
+    this.acquire()
+    try {
+      const client = await this.session()
+      return await new Promise<ExecResult>((resolve) => {
+        client.exec(command, (err, stream) => {
+          if (err) return resolve(failed(err.message, started))
+          let stdout = ''
+          let stderr = ''
+          let timedOut = false
+          const timer = setTimeout(() => {
+            timedOut = true
+            stream.close()
+          }, timeoutMs)
+          stream.on('data', (d: Buffer) => {
+            if (stdout.length < MAX_OUTPUT) stdout += d.toString('utf-8')
+          })
+          stream.stderr.on('data', (d: Buffer) => {
+            if (stderr.length < MAX_OUTPUT) stderr += d.toString('utf-8')
+          })
+          if (stdin !== undefined) stream.write(stdin)
+          stream.on('close', (code: number | null) => {
+            clearTimeout(timer)
+            resolve({
+              code: timedOut ? null : (code ?? null),
+              stdout,
+              stderr,
+              durationMs: Date.now() - started,
+              error: timedOut ? `Timed out after ${Math.round(timeoutMs / 1000)}s` : undefined
+            })
           })
         })
       })
-    })
+    } catch (err) {
+      return failed((err as Error).message, started)
+    } finally {
+      this.release()
+    }
   }
 
-  openShell(cols: number, rows: number): Promise<ClientChannel> {
-    const client = this.readyClient
-    if (!client) return Promise.reject(new Error('Device is not connected'))
-    return new Promise((resolve, reject) => {
-      client.shell({ term: 'xterm-256color', cols, rows }, (err, stream) => (err ? reject(err) : resolve(stream)))
-    })
+  async openShell(cols: number, rows: number): Promise<ClientChannel> {
+    if (this.status.state !== 'online') throw new Error('Device is not reachable')
+    this.acquire()
+    try {
+      const client = await this.session()
+      const stream = await new Promise<ClientChannel>((resolve, reject) =>
+        client.shell({ term: 'xterm-256color', cols, rows }, (err, s) => (err ? reject(err) : resolve(s)))
+      )
+      stream.once('close', () => this.release())
+      return stream
+    } catch (err) {
+      this.release()
+      throw err
+    }
   }
 }
 
@@ -267,12 +306,8 @@ export class DeviceManager {
 
   exec(deviceId: string, command: string, sudo = false, timeoutMs = 60000): Promise<ExecResult> {
     const conn = this.devices.get(deviceId)
-    if (!conn) return Promise.resolve({ code: null, stdout: '', stderr: '', durationMs: 0, error: 'Unknown device' })
+    if (!conn) return Promise.resolve(failed('Unknown device'))
     return sudo ? conn.execAsRoot(command, timeoutMs) : conn.exec(command, timeoutMs)
-  }
-
-  reconnect(deviceId: string): void {
-    this.devices.get(deviceId)?.reconnect()
   }
 
   forgetHostKey(deviceId: string): void {

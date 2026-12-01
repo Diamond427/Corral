@@ -5,7 +5,7 @@ import type { AppConfig, CoreCheck, DeviceStatus, VaultState } from '../shared/t
 import { CheckRunner } from './checks'
 import { getPublicConfig, loadConfig, saveConfig } from './config'
 import { DeviceManager, type ShellSink } from './devices'
-import { configDir } from './paths'
+import { checksFilePath, configDir } from './paths'
 import { changeMaster, createVault, isUnlocked, lockVault, resetVault, unlockVault, vaultExists } from './vault'
 
 let mainWindow: BrowserWindow | null = null
@@ -127,7 +127,6 @@ function registerIpc(): void {
 
   ipcMain.handle('status:all', () => manager.statuses())
   ipcMain.handle('device:exec', (_e, id: string, command: string, sudo?: boolean) => manager.exec(id, command, sudo))
-  ipcMain.handle('device:reconnect', (_e, id: string) => manager.reconnect(id))
   ipcMain.handle('device:forgetHostKey', (_e, id: string) => manager.forgetHostKey(id))
 
   ipcMain.handle('shell:open', (e, id: string, cols: number, rows: number) => {
@@ -145,24 +144,11 @@ function registerIpc(): void {
   ipcMain.on('shell:close', (_e, sid: string) => manager.closeShell(sid))
 
   ipcMain.handle('app:openConfigFolder', () => shell.openPath(configDir()))
-  ipcMain.handle('app:saveJson', async (_e, defaultName: string, content: string) => {
-    const res = await dialog.showSaveDialog(mainWindow!, {
-      title: 'Export checks',
-      defaultPath: path.join(app.getPath('documents'), defaultName.replace(/[\\/:*?"<>|]/g, '_')),
-      filters: [{ name: 'JSON', extensions: ['json'] }]
-    })
-    if (res.canceled || !res.filePath) return false
-    fs.writeFileSync(res.filePath, content, 'utf-8')
-    return true
-  })
-  ipcMain.handle('app:openJson', async () => {
-    const res = await dialog.showOpenDialog(mainWindow!, {
-      title: 'Import checks',
-      defaultPath: app.getPath('documents'),
-      filters: [{ name: 'JSON', extensions: ['json'] }],
-      properties: ['openFile']
-    })
-    return res.canceled ? null : fs.readFileSync(res.filePaths[0], 'utf-8')
+  ipcMain.handle('app:checksFilePath', () => checksFilePath())
+  ipcMain.handle('app:showChecksFile', () => {
+    const file = checksFilePath()
+    if (fs.existsSync(file)) shell.showItemInFolder(file)
+    else void shell.openPath(path.dirname(file))
   })
   ipcMain.handle('app:pickKeyFile', async () => {
     const res = await dialog.showOpenDialog(mainWindow!, {
@@ -188,7 +174,7 @@ if (!app.requestSingleInstanceLock()) {
     } catch (err) {
       dialog.showErrorBox(
         'Cannot read settings',
-        `${path.join(configDir(), 'config.json')} is not valid JSON:\n\n${(err as Error).message}\n\nFix or remove the file, then start the app again.`
+        `${(err as Error).message}\n\nFix or remove the file, then start the app again.`
       )
       app.quit()
       return

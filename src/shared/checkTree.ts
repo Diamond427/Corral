@@ -1,4 +1,4 @@
-import type { AppConfig, Check, CheckPart, CheckResult, CheckState, CoreCheck, CoreType, DeviceConfig, Program } from './types'
+import type { AppConfig, Check, CheckGroup, CheckPart, CheckResult, CheckState, CoreCheck, CoreType, DeviceConfig, Program } from './types'
 
 export type CheckSource = Pick<AppConfig, 'checks' | 'programs'>
 export type CheckIndex = Map<string, Check>
@@ -18,8 +18,9 @@ export interface Leaf {
   path: string[]
 }
 
-/** Every core check inside `check`, following included checks. A check that includes itself is not followed again. */
+/** Every core check in `check`, following included checks. A group that includes itself is not followed again. */
 export function leaves(check: Check, index: CheckIndex, path: string[] = [], seen = new Set<string>()): Leaf[] {
+  if (check.kind === 'core') return [{ core: check, path }]
   if (seen.has(check.id)) return []
   const inner = new Set(seen).add(check.id)
   const out: Leaf[] = []
@@ -29,7 +30,7 @@ export function leaves(check: Check, index: CheckIndex, path: string[] = [], see
       continue
     }
     const child = index.get(part.checkId)
-    if (child) out.push(...leaves(child, index, [...path, child.name], inner))
+    if (child) out.push(...leaves(child, index, child.kind === 'group' ? [...path, child.name] : path, inner))
   }
   return out
 }
@@ -74,30 +75,30 @@ export function reaches(fromId: string, toId: string, index: CheckIndex, seen = 
   if (seen.has(fromId)) return false
   seen.add(fromId)
   const check = index.get(fromId)
-  return !!check?.items.some((p) => p.kind === 'ref' && reaches(p.checkId, toId, index, seen))
+  return check?.kind === 'group' && check.items.some((p) => p.kind === 'ref' && reaches(p.checkId, toId, index, seen))
 }
 
-export function usersOf(id: string, checks: Check[], programs: Program[]): { checks: Check[]; programs: Program[] } {
+export function usersOf(id: string, checks: Check[], programs: Program[]): { checks: CheckGroup[]; programs: Program[] } {
   return {
-    checks: checks.filter((c) => c.items.some((p) => p.kind === 'ref' && p.checkId === id)),
+    checks: checks.filter(
+      (c): c is CheckGroup => c.kind === 'group' && c.items.some((p) => p.kind === 'ref' && p.checkId === id)
+    ),
     programs: programs.filter((p) => p.checkIds.includes(id))
   }
 }
 
-/** The given checks plus everything they include, each once. */
-export function closure(rootIds: string[], index: CheckIndex): Check[] {
-  const out = new Map<string, Check>()
-  const visit = (id: string): void => {
-    const check = index.get(id)
-    if (!check || out.has(id)) return
-    out.set(id, check)
-    for (const p of check.items) if (p.kind === 'ref') visit(p.checkId)
+/** Removes a check and every reference to it. */
+export function withoutCheck(source: CheckSource, id: string): CheckSource {
+  return {
+    checks: source.checks
+      .filter((c) => c.id !== id)
+      .map((c) => (c.kind === 'group' ? { ...c, items: c.items.filter((p) => p.kind !== 'ref' || p.checkId !== id) } : c)),
+    programs: source.programs.map((p) => ({ ...p, checkIds: p.checkIds.filter((x) => x !== id) }))
   }
-  rootIds.forEach(visit)
-  return [...out.values()]
 }
 
 export function cloneCheck(check: Check, name: string): Check {
+  if (check.kind === 'core') return { ...check, id: newId(), name }
   return { ...check, id: newId(), name, items: check.items.map((p) => ({ ...p, id: newId() })) }
 }
 
@@ -107,66 +108,8 @@ export function uniqueName(name: string, taken: Iterable<string>): string {
   for (let i = 2; ; i++) if (!names.has(`${name} (${i})`)) return `${name} (${i})`
 }
 
-// ---------- JSON files ----------
-
-export const EXPORT_FORMAT = 'jetson-manager/checks'
-
-export function exportChecks(rootIds: string[], checks: Check[]): string {
-  const file = { format: EXPORT_FORMAT, version: 2, roots: rootIds, checks: closure(rootIds, indexChecks(checks)) }
-  return JSON.stringify(file, null, 2)
-}
-
-/** Reads an export file (this version or the older nested-group format). Throws a readable message on bad input. */
-export function parseChecksFile(text: string): Check[] {
-  let data: unknown
-  try {
-    data = JSON.parse(text)
-  } catch {
-    throw new Error('The file is not valid JSON.')
-  }
-  const obj = data as { format?: string; checks?: unknown; items?: unknown }
-  let raw: unknown = data
-  if (obj && typeof obj === 'object' && obj.format === EXPORT_FORMAT) raw = obj.checks ?? obj.items
-  const checks = normalizeChecks(Array.isArray(raw) ? raw : [raw], (msg) => {
-    throw new Error(msg)
-  })
-  if (checks.length === 0) throw new Error('The file contains no checks.')
-  return checks
-}
-
-/**
- * Adds imported checks. A check already present with identical content is reused; an id clash with different
- * content gets a fresh id, so results and links never mix up two different checks.
- */
-export function mergeImported(existing: Check[], incoming: Check[]): { checks: Check[]; added: number; reused: number } {
-  const byId = indexChecks(existing)
-  const partIds = new Set(existing.flatMap((c) => c.items.map((p) => p.id)))
-  const names = new Set(existing.map((c) => c.name))
-  const idMap = new Map<string, string>()
-  const added: Check[] = []
-  let reused = 0
-  for (const c of incoming) {
-    const same = byId.get(c.id)
-    if (same && JSON.stringify(same) === JSON.stringify(c)) {
-      idMap.set(c.id, c.id)
-      reused++
-      continue
-    }
-    const id = same ? newId() : c.id
-    idMap.set(c.id, id)
-    const name = uniqueName(c.name, names)
-    names.add(name)
-    added.push({ ...c, id, name })
-  }
-  for (const c of added) {
-    c.items = c.items.map((p): CheckPart => {
-      const id = partIds.has(p.id) ? newId() : p.id
-      partIds.add(id)
-      return p.kind === 'ref' ? { ...p, id, checkId: idMap.get(p.checkId) ?? p.checkId } : { ...p, id }
-    })
-  }
-  return { checks: [...existing, ...added], added: added.length, reused }
-}
+/** Tags the checks file next to the executable. */
+export const CHECKS_FORMAT = 'jetson-manager/checks'
 
 // ---------- validation and migration ----------
 
@@ -194,15 +137,16 @@ function normalizeCore(r: Raw, where: string): CoreCheck {
 
 const isObject = (x: unknown): x is Raw => !!x && typeof x === 'object'
 
-function isCurrentFormat(r: Raw): boolean {
+/** Groups saved before checks had a kind have none. */
+function isCurrentGroup(r: Raw): boolean {
   return (
-    r.kind === undefined &&
+    (r.kind === 'group' || r.kind === undefined) &&
     Array.isArray(r.items) &&
     r.items.every((p) => isObject(p) && (p.kind === 'core' || p.kind === 'ref'))
   )
 }
 
-function normalizeCheck(r: Raw, where: string): Check {
+function normalizeGroup(r: Raw, where: string): CheckGroup {
   const name = str(r, 'name')
   const items = (r.items as Raw[]).map((p, i): CheckPart => {
     const at = `${where} › ${name || 'check'} #${i + 1}`
@@ -210,7 +154,7 @@ function normalizeCheck(r: Raw, where: string): Check {
     if (!str(p, 'checkId')) throw new Error(`${at}: included check has no id`)
     return { kind: 'ref', id: str(p, 'id') || newId(), checkId: str(p, 'checkId') }
   })
-  return { id: str(r, 'id') || newId(), name, items }
+  return { kind: 'group', id: str(r, 'id') || newId(), name, items }
 }
 
 /** Older versions had single checks and nested groups; sub-groups become their own checks, included by reference. */
@@ -218,7 +162,7 @@ function migrateLegacy(r: Raw, where: string): Check[] {
   const name = str(r, 'name')
   const id = str(r, 'id') || newId()
   const isGroup = r.kind === 'group' || (r.kind === undefined && Array.isArray(r.items))
-  if (!isGroup) return [{ id, name, items: [{ ...normalizeCore(r, where), id: `${id}-core`, name: '' }] }]
+  if (!isGroup) return [normalizeCore(r, where)]
   const out: Check[] = []
   const items: CheckPart[] = []
   for (const [i, child] of (Array.isArray(r.items) ? r.items : []).entries()) {
@@ -233,7 +177,7 @@ function migrateLegacy(r: Raw, where: string): Check[] {
     out.push(...sub)
     items.push({ kind: 'ref', id: newId(), checkId: sub[0].id })
   }
-  return [{ id, name, items }, ...out]
+  return [{ kind: 'group', id, name, items }, ...out]
 }
 
 /** Validates checks from config.json or an import file, migrating the older format. */
@@ -243,7 +187,9 @@ export function normalizeChecks(raw: unknown[], onError: (message: string) => vo
     const where = `check ${i + 1}`
     try {
       if (!isObject(r)) throw new Error(`${where}: not an object`)
-      out.push(...(isCurrentFormat(r) ? [normalizeCheck(r, where)] : migrateLegacy(r, where)))
+      if (r.kind === 'core') out.push(normalizeCore(r, where))
+      else if (isCurrentGroup(r)) out.push(normalizeGroup(r, where))
+      else out.push(...migrateLegacy(r, where))
     } catch (err) {
       onError((err as Error).message)
     }
@@ -262,7 +208,6 @@ export function normalizePrograms(raw: unknown, checks: Check[]): Program[] {
   return raw.filter(isObject).map((r) => ({
     id: str(r, 'id') || newId(),
     name: str(r, 'name'),
-    description: str(r, 'description') || undefined,
     checkIds: (Array.isArray(r.checkIds) ? r.checkIds : []).filter((id): id is string => typeof id === 'string' && ids.has(id))
   }))
 }

@@ -1,7 +1,7 @@
 import { useRef, useState } from 'react'
 import { deviceCores, programOf, type CheckSource } from '../../shared/checkTree'
 import type { CustomButton, DeviceChecks, DeviceConfig, DeviceStatus, ExecResult } from '../../shared/types'
-import { api, formatUptime, stateLabel } from './api'
+import { api, stateLabel } from './api'
 import CheckList, { summaryText } from './CheckList'
 import Terminal, { type TerminalHandle } from './Terminal'
 
@@ -54,21 +54,15 @@ export default function DeviceView(props: Props): React.JSX.Element {
         <button onClick={onBack}>← Back</button>
         <div>
           <div className="name">
-            {device.name} <span className={`badge ${status?.state ?? 'offline'}`}>{stateLabel(status)}</span>{' '}
+            <span className={`dot ${status?.state ?? 'offline'}`} title={stateLabel(status)} /> {device.name}{' '}
             <span className={`small ${program ? 'program-name' : 'muted'}`}>{program ? program.name : 'No program'}</span>
           </div>
           <div className="muted small">
             {device.username}@{device.host}:{device.port}
-            {status?.model ? ` · ${status.model}` : ''}
-            {status?.l4t ? ` · L4T ${status.l4t}` : ''}
-            {online ? ` · CPU ${status?.cpuPercent ?? '–'}% · GPU ${status?.gpuPercent ?? '–'}%` : ''}
-            {online && status?.maxTempC !== undefined ? ` · ${status.maxTempC.toFixed(0)}°C` : ''}
-            {online ? ` · up ${formatUptime(status?.uptimeSec)}` : ''}
           </div>
-          {status?.error && !online && <div className="card-error small">{status.error}</div>}
+          {status?.error && <div className="card-error small">{status.error}</div>}
         </div>
         <div className="spacer" />
-        <button onClick={() => void api.reconnect(device.id)}>Reconnect</button>
         {status?.error?.includes('Host key') && (
           <button
             className="danger"
@@ -99,7 +93,7 @@ export default function DeviceView(props: Props): React.JSX.Element {
                 {checking ? 'Checking…' : 'Run checks'}
               </button>
             </div>
-            <CheckList source={source} device={device} results={checkResults} mode="full" />
+            <CheckList source={source} device={device} results={checkResults} />
           </section>
 
           <section>

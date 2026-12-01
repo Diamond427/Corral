@@ -3,10 +3,12 @@ import type { AppConfig, DeviceChecks, DeviceStatus, VaultState } from '../../sh
 import { api } from './api'
 import ChecksPage from './ChecksPage'
 import Dashboard from './Dashboard'
+import DeviceDialog from './DeviceDialog'
 import DeviceView from './DeviceView'
 import LockScreen from './LockScreen'
 import ProgramsPage from './ProgramsPage'
 import Settings from './Settings'
+import { VerboseContext } from './verbose'
 
 type View =
   | { kind: 'dashboard' }
@@ -21,6 +23,8 @@ export default function App(): React.JSX.Element {
   const [statuses, setStatuses] = useState<Record<string, DeviceStatus>>({})
   const [checkResults, setCheckResults] = useState<Record<string, DeviceChecks>>({})
   const [view, setView] = useState<View>({ kind: 'dashboard' })
+  /** null: closed; '': adding a new device; otherwise the id of the device being edited. */
+  const [dialog, setDialog] = useState<string | null>(null)
 
   const refreshVault = useCallback(() => void api.vaultState().then(setVault), [])
 
@@ -46,6 +50,16 @@ export default function App(): React.JSX.Element {
     setStatuses((prev) => Object.fromEntries(Object.entries(prev).filter(([id]) => ids.has(id))))
   }, [])
 
+  const removeDevice = async (id: string): Promise<void> => {
+    const d = config?.devices.find((x) => x.id === id)
+    if (!config || !d || !confirm(`Remove ${d.host}? Its stored password is deleted too.`)) return
+    try {
+      await save({ ...config, devices: config.devices.filter((x) => x.id !== id) })
+    } catch (err) {
+      alert((err as Error).message)
+    }
+  }
+
   const lock = async (): Promise<void> => {
     await api.lockVault()
     setConfig(null)
@@ -63,63 +77,76 @@ export default function App(): React.JSX.Element {
   const online = config.devices.filter((d) => statuses[d.id]?.state === 'online').length
 
   return (
-    <div className="app">
-      <header className="topbar">
-        <div className="brand">Jetson Manager</div>
-        <nav>
-          <button
-            className={view.kind === 'dashboard' || view.kind === 'device' ? 'active' : ''}
-            onClick={() => setView({ kind: 'dashboard' })}
-          >
-            Dashboard
+    <VerboseContext.Provider value={config.verbose}>
+      <div className="app">
+        <header className="topbar">
+          <div className="brand">Jetson Manager</div>
+          <nav>
+            <button
+              className={view.kind === 'dashboard' || view.kind === 'device' ? 'active' : ''}
+              onClick={() => setView({ kind: 'dashboard' })}
+            >
+              Dashboard
+            </button>
+            <button className={view.kind === 'programs' ? 'active' : ''} onClick={() => setView({ kind: 'programs' })}>
+              Programs
+            </button>
+            <button className={view.kind === 'checks' ? 'active' : ''} onClick={() => setView({ kind: 'checks' })}>
+              Checks
+            </button>
+            <button className={view.kind === 'settings' ? 'active' : ''} onClick={() => setView({ kind: 'settings' })}>
+              Settings
+            </button>
+          </nav>
+          <div className="summary">
+            <span className="dot online" /> {online} online
+            <span className="sep" />
+            <span className="dot offline" /> {config.devices.length - online} not online
+          </div>
+          <button onClick={() => void lock()} title="Disconnect all devices and require the master password">
+            Lock
           </button>
-          <button className={view.kind === 'programs' ? 'active' : ''} onClick={() => setView({ kind: 'programs' })}>
-            Programs
-          </button>
-          <button className={view.kind === 'checks' ? 'active' : ''} onClick={() => setView({ kind: 'checks' })}>
-            Checks
-          </button>
-          <button className={view.kind === 'settings' ? 'active' : ''} onClick={() => setView({ kind: 'settings' })}>
-            Settings
-          </button>
-        </nav>
-        <div className="summary">
-          <span className="dot online" /> {online} online
-          <span className="sep" />
-          <span className="dot offline" /> {config.devices.length - online} not online
-        </div>
-        <button onClick={() => void lock()} title="Disconnect all devices and require the master password">
-          Lock
-        </button>
-      </header>
-      <main>
-        {view.kind === 'settings' && <Settings config={config} onSave={save} />}
-        {view.kind === 'programs' && (
-          <ProgramsPage config={config} onSave={save} onChecks={() => setView({ kind: 'checks' })} />
-        )}
-        {view.kind === 'checks' && <ChecksPage config={config} statuses={statuses} onSave={save} />}
-        {view.kind === 'dashboard' && (
-          <Dashboard
-            config={config}
-            statuses={statuses}
-            checkResults={checkResults}
-            onPrograms={() => setView({ kind: 'programs' })}
-            onOpen={(id) => setView({ kind: 'device', id })}
-            onSettings={() => setView({ kind: 'settings' })}
-          />
-        )}
-        {device && (
-          <DeviceView
-            key={device.id}
-            device={{ ...device, username: device.username || config.defaultUsername }}
-            status={statuses[device.id]}
-            buttons={config.buttons}
-            source={config}
-            checkResults={checkResults[device.id]}
-            onBack={() => setView({ kind: 'dashboard' })}
-          />
-        )}
-      </main>
-    </div>
+        </header>
+        <main>
+          {view.kind === 'settings' && <Settings config={config} onSave={save} />}
+          {view.kind === 'programs' && (
+            <ProgramsPage config={config} onSave={save} onChecks={() => setView({ kind: 'checks' })} />
+          )}
+          {view.kind === 'checks' && <ChecksPage config={config} statuses={statuses} onSave={save} />}
+          {view.kind === 'dashboard' && (
+            <Dashboard
+              config={config}
+              statuses={statuses}
+              checkResults={checkResults}
+              onOpen={(id) => setView({ kind: 'device', id })}
+              onAdd={() => setDialog('')}
+              onEdit={(id) => setDialog(id)}
+              onRemove={(id) => void removeDevice(id)}
+            />
+          )}
+          {device && (
+            <DeviceView
+              key={device.id}
+              device={{ ...device, username: device.username || config.defaultUsername }}
+              status={statuses[device.id]}
+              buttons={config.buttons}
+              source={config}
+              checkResults={checkResults[device.id]}
+              onBack={() => setView({ kind: 'dashboard' })}
+            />
+          )}
+          {dialog !== null && (
+            <DeviceDialog
+              key={dialog}
+              config={config}
+              device={config.devices.find((d) => d.id === dialog)}
+              onSave={save}
+              onClose={() => setDialog(null)}
+              onRemoved={() => setView({ kind: 'dashboard' })}
+            />
+          )}
+        </main>
+      </div>
+    </VerboseContext.Provider>
   )
 }

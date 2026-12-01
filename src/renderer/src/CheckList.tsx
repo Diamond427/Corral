@@ -38,26 +38,20 @@ interface Props {
   source: CheckSource
   device: DeviceConfig
   results?: DeviceChecks
-  /** compact: one line per check, expanding only failing core checks; full: the whole tree. */
-  mode: 'compact' | 'full'
 }
 
-export default function CheckList({ source, device, results, mode }: Props): React.JSX.Element {
+export default function CheckList({ source, device, results }: Props): React.JSX.Element {
   const program = programOf(source, device)
-  if (!program) return <div className="muted small">No program assigned. Choose one in Settings.</div>
+  if (!program) return <div className="muted small">No program</div>
   const checks = deviceChecks(source, device)
   if (checks.length === 0) return <div className="muted small">{program.name} has no checks yet.</div>
   const index = indexChecks(source.checks)
   const byId = resultMap(results)
   return (
     <ul className="check-list">
-      {checks.map((check) =>
-        mode === 'full' ? (
-          <TreeRow key={check.id} check={check} index={index} byId={byId} depth={0} seen={new Set()} />
-        ) : (
-          <CompactRow key={check.id} check={check} index={index} byId={byId} />
-        )
-      )}
+      {checks.map((check) => (
+        <TreeRow key={check.id} check={check} index={index} byId={byId} depth={0} seen={new Set()} />
+      ))}
     </ul>
   )
 }
@@ -86,30 +80,10 @@ function leafRow(r: CheckResult | undefined, name: string, depth = 0, key?: stri
   )
 }
 
-/** A check made of exactly one core check reads better as a single line under the check's name. */
+/** A group of exactly one core check reads better as a single line under the group's name. */
 function soleCore(check: Check) {
+  if (check.kind === 'core') return check
   return check.items.length === 1 && check.items[0].kind === 'core' ? check.items[0] : undefined
-}
-
-function CompactRow(props: { check: Check; index: CheckIndex; byId: Map<string, CheckResult> }) {
-  const { check, index, byId } = props
-  const sole = soleCore(check)
-  if (sole) return leafRow(byId.get(sole.id), check.name)
-  const list = uniqueLeaves(leaves(check, index))
-  const passed = list.filter((l) => byId.get(l.core.id)?.state === 'pass').length
-  const failing = list.filter((l) => ['fail', 'error'].includes(byId.get(l.core.id)?.state ?? ''))
-  return (
-    <>
-      <Row
-        state={verdictOf(list.map((l) => l.core), byId)}
-        name={`${check.name} (${passed}/${list.length})`}
-        group
-      />
-      {failing.map((l) =>
-        leafRow(byId.get(l.core.id), [...l.path, coreLabel(l.core)].join(' › '), 1, l.core.id)
-      )}
-    </>
-  )
 }
 
 function TreeRow(props: {
@@ -122,6 +96,7 @@ function TreeRow(props: {
   const { check, index, byId, depth, seen } = props
   const sole = soleCore(check)
   if (sole) return leafRow(byId.get(sole.id), check.name, depth)
+  if (check.kind === 'core') return null
   const inner = new Set(seen).add(check.id)
   const cores = uniqueLeaves(leaves(check, index)).map((l) => l.core)
   return (
