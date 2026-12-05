@@ -1,11 +1,14 @@
 import { app, BrowserWindow, dialog, ipcMain, shell, type WebContents } from 'electron'
 import fs from 'node:fs'
 import path from 'node:path'
-import type { AppConfig, CoreCheck, DeviceStatus, VaultState } from '../shared/types'
+import { startMocks } from '../../scripts/mock-jetsons.cjs'
+import type { AppConfig, CoreCheck, DeviceStatus, JsFunction, MockStatus, UsageKind, VaultState } from '../shared/types'
 import { ActionRunner } from './actions'
 import { CheckRunner } from './checks'
 import { getPublicConfig, loadConfig, saveConfig } from './config'
 import { DeviceManager, type ShellSink } from './devices'
+import { FunctionRunner } from './functions'
+import { History } from './history'
 import { checksFilePath, configDir } from './paths'
 import { changeMaster, createVault, isUnlocked, lockVault, resetVault, unlockVault, vaultExists } from './vault'
 
@@ -16,17 +19,30 @@ const manager = new DeviceManager((status: DeviceStatus) => {
   mainWindow?.webContents.send('status:update', status)
 })
 
+const history = new History((kind, id) => mainWindow?.webContents.send('history:update', kind, id))
+
+const exec = (id: string, command: string, sudo: boolean, timeoutMs: number): ReturnType<DeviceManager['exec']> =>
+  manager.exec(id, command, sudo, timeoutMs)
+const functions = new FunctionRunner(exec)
+
 const checks = new CheckRunner(
-  (id, command, sudo, timeoutMs) => manager.exec(id, command, sudo, timeoutMs),
-  (result) => mainWindow?.webContents.send('checks:update', result)
+  { exec, functions },
+  (result) => mainWindow?.webContents.send('checks:update', result),
+  (device, results, startedAt) => history.recordChecks(device, results, startedAt)
 )
 
-const actions = new ActionRunner(manager, (run) => mainWindow?.webContents.send('actions:update', run))
+const actions = new ActionRunner(manager, functions, (run) => mainWindow?.webContents.send('actions:update', run), history)
+
+function configure(config: AppConfig): void {
+  history.configure(config)
+  functions.configure(config)
+  checks.configure(config)
+  actions.configure(config)
+}
 
 function start(): void {
   const config = getPublicConfig()
-  checks.configure(config)
-  actions.configure(config)
+  configure(config)
   manager.apply(config)
 }
 
@@ -38,11 +54,15 @@ function createWindow(): void {
   mainWindow = new BrowserWindow({
     width: 1440,
     height: 900,
-    minWidth: 1000,
-    minHeight: 640,
+    minWidth: 800,
+    minHeight: 560,
     title: 'Jetson Manager',
     backgroundColor: '#0f1115',
     autoHideMenuBar: true,
+    // Must match --titlebar-h and the title bar colours in styles.css.
+    titleBarStyle: 'hidden',
+    titleBarOverlay: { color: '#171a21', symbolColor: '#d7dae0', height: 38 },
+    ...(app.isPackaged ? {} : { icon: path.join(app.getAppPath(), 'build', 'icon.ico') }),
     webPreferences: {
       preload: path.join(__dirname, '../preload/index.js'),
       contextIsolation: true,
@@ -71,6 +91,16 @@ function createWindow(): void {
   } else {
     void mainWindow.loadFile(path.join(__dirname, '../renderer/index.html'))
   }
+}
+
+let mocks: (Awaited<ReturnType<typeof startMocks>> & { password: string }) | null = null
+
+const mockStatus = (): MockStatus => (mocks ? { running: true, hosts: mocks.hosts, password: mocks.password } : { running: false, hosts: [] })
+
+async function stopMocks(): Promise<void> {
+  const running = mocks
+  mocks = null
+  await running?.close()
 }
 
 function requireUnlocked(): void {
@@ -115,10 +145,24 @@ function registerIpc(): void {
         .map((d) => d.id)
     )
     const saved = saveConfig(next)
-    checks.configure(saved)
-    actions.configure(saved)
+    configure(saved)
     manager.apply(saved, changed)
+    if (!saved.developerMode) void stopMocks()
     return saved
+  })
+
+  ipcMain.handle('mocks:status', () => mockStatus())
+  ipcMain.handle('mocks:start', async (_e, count: number, port: number, password: string) => {
+    requireUnlocked()
+    await stopMocks()
+    const n = Math.min(30, Math.max(1, Math.round(count)))
+    const started = await startMocks({ count: n, basePort: port, password, spread: true, log: () => {} })
+    mocks = { ...started, password }
+    return mockStatus()
+  })
+  ipcMain.handle('mocks:stop', async () => {
+    await stopMocks()
+    return mockStatus()
   })
 
   ipcMain.handle('checks:all', () => checks.all())
@@ -132,11 +176,19 @@ function registerIpc(): void {
   })
 
   ipcMain.handle('actions:all', () => actions.all())
-  ipcMain.handle('actions:run', (_e, deviceId: string, actionId: string) => {
+  ipcMain.handle('actions:run', (_e, deviceId: string, actionId: string, params?: Record<string, string>) => {
     requireUnlocked()
-    actions.run(deviceId, actionId)
+    actions.run(deviceId, actionId, params ?? {})
   })
   ipcMain.handle('actions:stop', (_e, runId: string) => actions.stop(runId))
+  ipcMain.handle('functions:test', (_e, deviceId: string, fn: JsFunction, args: Record<string, string>, strict?: boolean) => {
+    requireUnlocked()
+    return functions.test(deviceId, fn, args ?? {}, !!strict)
+  })
+  ipcMain.handle('history:get', (_e, kind: UsageKind, id: string) => {
+    requireUnlocked()
+    return history.get(kind, id)
+  })
 
   ipcMain.handle('status:all', () => manager.statuses())
   ipcMain.handle('device:exec', (_e, id: string, command: string, sudo?: boolean) => manager.exec(id, command, sudo))
@@ -191,6 +243,7 @@ if (!app.requestSingleInstanceLock()) {
   void app.whenReady().then(() => {
     try {
       loadConfig()
+      history.load()
     } catch (err) {
       dialog.showErrorBox(
         'Cannot read settings',
@@ -206,5 +259,9 @@ if (!app.requestSingleInstanceLock()) {
   app.on('window-all-closed', () => {
     lock()
     app.quit()
+  })
+  app.on('will-quit', () => {
+    history.flush()
+    void stopMocks()
   })
 }

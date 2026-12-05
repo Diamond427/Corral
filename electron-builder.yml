@@ -8,6 +8,7 @@ files:
 # ssh2's native addons are optional (it falls back to pure JS), so skip rebuilding them; no build tools needed.
 npmRebuild: false
 win:
+  icon: build/icon.ico
   target:
     - nsis
     - portable

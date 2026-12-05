@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
+import { programOf } from '../../shared/checkTree'
 import type { ActionRun, AppConfig, DeviceChecks, DeviceStatus, VaultState } from '../../shared/types'
 import ActionsPage from './ActionsPage'
 import { api } from './api'
@@ -6,18 +7,21 @@ import ChecksPage from './ChecksPage'
 import Dashboard from './Dashboard'
 import DeviceDialog from './DeviceDialog'
 import DeviceView from './DeviceView'
+import { ActionsIcon, ChecksIcon, DashboardIcon, LockIcon, ProgramsIcon, SettingsIcon } from './icons'
 import LockScreen from './LockScreen'
 import ProgramsPage from './ProgramsPage'
 import Settings from './Settings'
+import TitleBar from './TitleBar'
 import { VerboseContext } from './verbose'
 
-type View =
-  | { kind: 'dashboard' }
-  | { kind: 'device'; id: string }
-  | { kind: 'programs' }
-  | { kind: 'checks' }
-  | { kind: 'actions' }
-  | { kind: 'settings' }
+type Page = 'dashboard' | 'programs' | 'checks' | 'actions' | 'settings'
+
+const NAV: { page: Page; label: string; icon: React.ReactNode }[] = [
+  { page: 'dashboard', label: 'Dashboard', icon: <DashboardIcon /> },
+  { page: 'programs', label: 'Programs', icon: <ProgramsIcon /> },
+  { page: 'checks', label: 'Checks', icon: <ChecksIcon /> },
+  { page: 'actions', label: 'Actions', icon: <ActionsIcon /> }
+]
 
 export default function App(): React.JSX.Element {
   const [vault, setVault] = useState<VaultState | null>(null)
@@ -25,7 +29,12 @@ export default function App(): React.JSX.Element {
   const [statuses, setStatuses] = useState<Record<string, DeviceStatus>>({})
   const [checkResults, setCheckResults] = useState<Record<string, DeviceChecks>>({})
   const [actionRuns, setActionRuns] = useState<Record<string, ActionRun>>({})
-  const [view, setView] = useState<View>({ kind: 'dashboard' })
+  /** The page shown on the home tab. */
+  const [page, setPage] = useState<Page>('dashboard')
+  /** Device ids open as tabs, in tab order. */
+  const [tabs, setTabs] = useState<string[]>([])
+  /** The device tab shown; null: the home tab. */
+  const [activeTab, setActiveTab] = useState<string | null>(null)
   /** null: closed; '': adding a new device; otherwise the id of the device being edited. */
   const [dialog, setDialog] = useState<string | null>(null)
 
@@ -56,6 +65,54 @@ export default function App(): React.JSX.Element {
     setStatuses((prev) => Object.fromEntries(Object.entries(prev).filter(([id]) => ids.has(id))))
   }, [])
 
+  const deviceIds = config?.devices.map((d) => d.id).join(',')
+  useEffect(() => {
+    if (deviceIds === undefined) return
+    const ids = new Set(deviceIds.split(','))
+    setTabs((prev) => (prev.every((id) => ids.has(id)) ? prev : prev.filter((id) => ids.has(id))))
+    setActiveTab((t) => (t !== null && !ids.has(t) ? null : t))
+  }, [deviceIds])
+
+  const openTab = (id: string): void => {
+    setTabs((prev) => (prev.includes(id) ? prev : [...prev, id]))
+    setActiveTab(id)
+  }
+
+  const closeTab = (id: string): void => {
+    const i = tabs.indexOf(id)
+    const rest = tabs.filter((t) => t !== id)
+    setTabs(rest)
+    if (activeTab === id) setActiveTab(rest[Math.min(i, rest.length - 1)] ?? null)
+  }
+
+  const showPage = (p: Page): void => {
+    setPage(p)
+    setActiveTab(null)
+  }
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent): void => {
+      if (!e.ctrlKey || e.key !== 'Tab' || tabs.length === 0) return
+      const dialogOpen = [...document.querySelectorAll('.modal-backdrop')].some((m) => m.getClientRects().length > 0)
+      if (dialogOpen) return
+      e.preventDefault()
+      e.stopPropagation()
+      const order = [null, ...tabs]
+      const i = order.indexOf(activeTab)
+      setActiveTab(order[(i + (e.shiftKey ? -1 : 1) + order.length) % order.length])
+    }
+    window.addEventListener('keydown', onKey, true)
+    return () => window.removeEventListener('keydown', onKey, true)
+  }, [tabs, activeTab])
+
+  useEffect(() => {
+    if (!activeTab) return
+    const reveal = (): void => document.querySelector('.device-tab.active')?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+    reveal()
+    window.addEventListener('resize', reveal)
+    return () => window.removeEventListener('resize', reveal)
+  }, [activeTab])
+
   const removeDevice = async (id: string): Promise<void> => {
     const d = config?.devices.find((x) => x.id === id)
     if (!config || !d || !confirm(`Remove ${d.host}? Its stored password is deleted too.`)) return
@@ -72,92 +129,111 @@ export default function App(): React.JSX.Element {
     setStatuses({})
     setCheckResults({})
     setActionRuns({})
-    setView({ kind: 'dashboard' })
+    setTabs([])
+    setActiveTab(null)
+    setPage('dashboard')
     refreshVault()
   }
 
-  if (!vault) return <div className="loading">Loading…</div>
-  if (!vault.unlocked) return <LockScreen exists={vault.exists} onUnlocked={refreshVault} onReset={refreshVault} />
-  if (!config) return <div className="loading">Loading…</div>
+  if (!vault || !vault.unlocked || !config) {
+    return (
+      <div className="app">
+        <TitleBar />
+        {vault && !vault.unlocked ? (
+          <LockScreen exists={vault.exists} onUnlocked={refreshVault} onReset={refreshVault} />
+        ) : (
+          <div className="loading">Loading…</div>
+        )}
+      </div>
+    )
+  }
 
-  const device = view.kind === 'device' ? config.devices.find((d) => d.id === view.id) : undefined
+  const openDevices = tabs.map((id) => config.devices.find((d) => d.id === id)).filter((d) => !!d)
   const online = config.devices.filter((d) => statuses[d.id]?.state === 'online').length
 
   return (
     <VerboseContext.Provider value={config.verbose}>
       <div className="app">
-        <header className="topbar">
-          <div className="brand">Jetson Manager</div>
-          <nav>
-            <button
-              className={view.kind === 'dashboard' || view.kind === 'device' ? 'active' : ''}
-              onClick={() => setView({ kind: 'dashboard' })}
-            >
-              Dashboard
-            </button>
-            <button className={view.kind === 'programs' ? 'active' : ''} onClick={() => setView({ kind: 'programs' })}>
-              Programs
-            </button>
-            <button className={view.kind === 'checks' ? 'active' : ''} onClick={() => setView({ kind: 'checks' })}>
-              Checks
-            </button>
-            <button className={view.kind === 'actions' ? 'active' : ''} onClick={() => setView({ kind: 'actions' })}>
-              Actions
-            </button>
-            <button className={view.kind === 'settings' ? 'active' : ''} onClick={() => setView({ kind: 'settings' })}>
-              Settings
-            </button>
-          </nav>
-          <div className="summary">
-            <span className="dot online" /> {online} online
-            <span className="sep" />
-            <span className="dot offline" /> {config.devices.length - online} not online
+        <TitleBar
+          tabs={openDevices.map((d) => ({
+            id: d.id,
+            name: d.name,
+            host: d.host,
+            program: programOf(config, d)?.name,
+            state: statuses[d.id]?.state ?? 'offline'
+          }))}
+          activeTab={activeTab}
+          online={online}
+          offline={config.devices.length - online}
+          onHome={() => setActiveTab(null)}
+          onSelect={setActiveTab}
+          onClose={closeTab}
+        />
+        <div className="home" hidden={activeTab !== null}>
+          <aside className="sidebar">
+            <nav>
+              {NAV.map((n) => (
+                <button key={n.page} className={page === n.page ? 'active' : ''} title={n.label} onClick={() => showPage(n.page)}>
+                  {n.icon}
+                  <span>{n.label}</span>
+                </button>
+              ))}
+            </nav>
+            <nav>
+              <button className={page === 'settings' ? 'active' : ''} title="Settings" onClick={() => showPage('settings')}>
+                <SettingsIcon />
+                <span>Settings</span>
+              </button>
+              <button onClick={() => void lock()} title="Lock: disconnect all devices and require the master password">
+                <LockIcon />
+                <span>Lock</span>
+              </button>
+            </nav>
+          </aside>
+          <main>
+            {page === 'settings' && <Settings config={config} onSave={save} />}
+            {page === 'programs' && <ProgramsPage config={config} onSave={save} onChecks={() => showPage('checks')} />}
+            {page === 'checks' && <ChecksPage config={config} statuses={statuses} onSave={save} />}
+            {page === 'actions' && <ActionsPage config={config} statuses={statuses} onSave={save} />}
+            {page === 'dashboard' && (
+              <Dashboard
+                config={config}
+                statuses={statuses}
+                checkResults={checkResults}
+                onOpen={openTab}
+                onAdd={() => setDialog('')}
+                onEdit={(id) => setDialog(id)}
+                onRemove={(id) => void removeDevice(id)}
+              />
+            )}
+          </main>
+        </div>
+        {openDevices.length > 0 && (
+          <div className="devices" hidden={activeTab === null}>
+            {openDevices.map((device) => (
+              <DeviceView
+                key={device.id}
+                active={device.id === activeTab}
+                device={{ ...device, username: device.username || config.defaultUsername }}
+                status={statuses[device.id]}
+                buttons={config.buttons}
+                source={config}
+                checkResults={checkResults[device.id]}
+                actionRun={actionRuns[device.id]}
+              />
+            ))}
           </div>
-          <button onClick={() => void lock()} title="Disconnect all devices and require the master password">
-            Lock
-          </button>
-        </header>
-        <main>
-          {view.kind === 'settings' && <Settings config={config} onSave={save} />}
-          {view.kind === 'programs' && (
-            <ProgramsPage config={config} onSave={save} onChecks={() => setView({ kind: 'checks' })} />
-          )}
-          {view.kind === 'checks' && <ChecksPage config={config} statuses={statuses} onSave={save} />}
-          {view.kind === 'actions' && <ActionsPage config={config} onSave={save} />}
-          {view.kind === 'dashboard' && (
-            <Dashboard
-              config={config}
-              statuses={statuses}
-              checkResults={checkResults}
-              onOpen={(id) => setView({ kind: 'device', id })}
-              onAdd={() => setDialog('')}
-              onEdit={(id) => setDialog(id)}
-              onRemove={(id) => void removeDevice(id)}
-            />
-          )}
-          {device && (
-            <DeviceView
-              key={device.id}
-              device={{ ...device, username: device.username || config.defaultUsername }}
-              status={statuses[device.id]}
-              buttons={config.buttons}
-              source={config}
-              checkResults={checkResults[device.id]}
-              actionRun={actionRuns[device.id]}
-              onBack={() => setView({ kind: 'dashboard' })}
-            />
-          )}
-          {dialog !== null && (
-            <DeviceDialog
-              key={dialog}
-              config={config}
-              device={config.devices.find((d) => d.id === dialog)}
-              onSave={save}
-              onClose={() => setDialog(null)}
-              onRemoved={() => setView({ kind: 'dashboard' })}
-            />
-          )}
-        </main>
+        )}
+        {dialog !== null && (
+          <DeviceDialog
+            key={dialog}
+            config={config}
+            device={config.devices.find((d) => d.id === dialog)}
+            onSave={save}
+            onClose={() => setDialog(null)}
+            onRemoved={() => showPage('dashboard')}
+          />
+        )}
       </div>
     </VerboseContext.Provider>
   )

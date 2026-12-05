@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
-import type { AppConfig, CustomButton } from '../../shared/types'
-import { api } from './api'
+import { nameFromHost } from '../../shared/naming'
+import type { AppConfig, CustomButton, DeviceConfig, MockStatus } from '../../shared/types'
+import { api, errorText } from './api'
 import { Hint, VerboseContext } from './verbose'
 
 interface Props {
@@ -99,6 +100,17 @@ export default function Settings({ config, onSave }: Props): React.JSX.Element {
               />
               <Hint>
                 <span className="muted small">show instructions, examples and detailed placeholders</span>
+              </Hint>
+            </label>
+            <label>Developer mode</label>
+            <label className="inline">
+              <input
+                type="checkbox"
+                checked={draft.developerMode}
+                onChange={(e) => setDraft((d) => ({ ...d, developerMode: e.target.checked }))}
+              />
+              <Hint>
+                <span className="muted small">tools for trying the app without real Jetsons (mock Jetsons below)</span>
               </Hint>
             </label>
           </div>
@@ -204,9 +216,154 @@ export default function Settings({ config, onSave }: Props): React.JSX.Element {
           </button>
         </section>
 
+        {config.developerMode && <MockJetsons config={config} dirty={dirty} onSave={onSave} />}
+
         <ChangeMasterPassword />
       </div>
     </VerboseContext.Provider>
+  )
+}
+
+const isMock = (d: DeviceConfig): boolean => /^127\./.test(d.host)
+
+/** Developer mode: fake Jetsons served by this app on 127.0.0.N, and adding them as devices. */
+function MockJetsons({ config, dirty, onSave }: Props & { dirty: boolean }): React.JSX.Element {
+  const [status, setStatus] = useState<MockStatus>({ running: false, hosts: [] })
+  const [count, setCount] = useState(5)
+  const [port, setPort] = useState(2201)
+  const [password, setPassword] = useState('nvidia')
+  const [programId, setProgramId] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [message, setMessage] = useState<{ kind: 'ok' | 'error'; text: string } | null>(null)
+
+  useEffect(
+    () =>
+      void api.mockStatus().then((s) => {
+        setStatus(s)
+        if (!s.running) return
+        setCount(s.hosts.length)
+        setPort(s.hosts[0].port)
+        setPassword(s.password ?? 'nvidia')
+      }),
+    []
+  )
+
+  const mockDevices = config.devices.filter(isMock)
+  const missing = status.hosts.filter((h) => !config.devices.some((d) => d.host === h.host && d.port === h.port))
+
+  const act = async (work: () => Promise<string>): Promise<void> => {
+    setBusy(true)
+    setMessage(null)
+    try {
+      setMessage({ kind: 'ok', text: await work() })
+    } catch (err) {
+      setMessage({ kind: 'error', text: errorText(err) })
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const start = (): Promise<void> =>
+    act(async () => {
+      const s = await api.startMocks(count, port, password)
+      setStatus(s)
+      return `Started ${s.hosts.length}.`
+    })
+  const stop = (): Promise<void> =>
+    act(async () => {
+      setStatus(await api.stopMocks())
+      return 'Stopped.'
+    })
+  const addDevices = (): Promise<void> =>
+    act(async () => {
+      const added: DeviceConfig[] = missing.map((h) => ({
+        id: crypto.randomUUID(),
+        name: nameFromHost(h.host),
+        host: h.host,
+        port: h.port,
+        username: 'nvidia',
+        auth: 'custom',
+        password: status.password,
+        programId: programId || undefined
+      }))
+      await onSave({ ...config, devices: [...config.devices, ...added] })
+      return `Added ${added.length} device(s).`
+    })
+  const removeDevices = (): Promise<void> =>
+    act(async () => {
+      if (!confirm(`Remove ${mockDevices.length} mock device(s) (address 127.x.x.x)?`)) return ''
+      await onSave({ ...config, devices: config.devices.filter((d) => !isMock(d)) })
+      return `Removed ${mockDevices.length} device(s).`
+    })
+
+  const first = status.hosts[0]
+  const last = status.hosts[status.hosts.length - 1]
+  return (
+    <section className="panel">
+      <h3>Mock Jetsons</h3>
+      <Hint>
+        <p className="muted small">
+          Fake Jetsons served by this app on <code>127.0.0.1</code>, <code>127.0.0.2</code>, … (device names 1, 2, …),
+          for trying programs, checks and actions without hardware. They accept any username with the password below
+          (also for sudo), keep their files in <code>%TEMP%\mock-jetson-N</code>, answer check commands with made-up
+          values (mock 2 has 9 instead of 12 <code>.bin</code> files, mock 3 has different checksums, paths containing{' '}
+          <code>missing</code> don't exist) and fail any command containing <code>mock-fail</code>. They stop when the app
+          closes.
+        </p>
+      </Hint>
+      <div className="form-grid">
+        <label>Status</label>
+        <span className={status.running ? 'msg-ok' : 'muted'}>
+          {status.running
+            ? `${status.hosts.length} running on ${first.host}${status.hosts.length > 1 ? ` to ${last.host}` : ''}, port ${first.port}`
+            : 'Not running'}
+        </span>
+        <label>How many</label>
+        <div className="row">
+          <input className="narrow" type="number" min={1} max={30} value={count} onChange={(e) => setCount(Number(e.target.value))} />
+          <span className="muted">port</span>
+          <input className="narrow" type="number" min={1} max={65535} value={port} onChange={(e) => setPort(Number(e.target.value))} />
+          <span className="muted">password</span>
+          <input className="narrow" value={password} onChange={(e) => setPassword(e.target.value)} />
+        </div>
+        <label />
+        <div className="row wrap">
+          <button className="primary" disabled={busy || !(count >= 1 && count <= 30) || !password} onClick={() => void start()}>
+            {status.running ? 'Restart' : 'Start'}
+          </button>
+          <button disabled={busy || !status.running} onClick={() => void stop()}>
+            Stop
+          </button>
+        </div>
+        <label>Devices</label>
+        <div className="row wrap">
+          <select value={programId} onChange={(e) => setProgramId(e.target.value)}>
+            <option value="">no program</option>
+            {config.programs.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.name}
+              </option>
+            ))}
+          </select>
+          <button disabled={busy || dirty || missing.length === 0} onClick={() => void addDevices()}>
+            {missing.length > 0 ? `Add ${missing.length} as devices` : 'Add as devices'}
+          </button>
+          <button className="danger" disabled={busy || dirty || mockDevices.length === 0} onClick={() => void removeDevices()}>
+            Remove mock devices ({mockDevices.length})
+          </button>
+        </div>
+        {(message?.text || dirty) && (
+          <>
+            <label />
+            {dirty ? (
+              <span className="muted small">Save or revert the settings above first.</span>
+            ) : (
+              <span className={`small ${message?.kind === 'ok' ? 'msg-ok' : 'msg-error'}`}>{message?.text}</span>
+            )}
+          </>
+        )}
+      </div>
+    </section>
   )
 }
 

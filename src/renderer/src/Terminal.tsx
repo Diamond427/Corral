@@ -11,12 +11,13 @@ export interface TerminalHandle {
 interface Props {
   deviceId: string
   online: boolean
+  active: boolean
   ref?: Ref<TerminalHandle>
 }
 
 type SessionState = { kind: 'opening' } | { kind: 'open' } | { kind: 'closed'; reason: string }
 
-export default function Terminal({ deviceId, online, ref }: Props): React.JSX.Element {
+export default function Terminal({ deviceId, online, active, ref }: Props): React.JSX.Element {
   const containerRef = useRef<HTMLDivElement>(null)
   const termRef = useRef<XTerm | null>(null)
   const fitRef = useRef<FitAddon | null>(null)
@@ -73,6 +74,8 @@ export default function Terminal({ deviceId, online, ref }: Props): React.JSX.El
     })
 
     const observer = new ResizeObserver(() => {
+      // A hidden tab has zero size; fitting it would shrink the remote shell to a couple of columns.
+      if (!containerRef.current?.offsetWidth) return
       fit.fit()
       if (sessionRef.current) api.resizeShell(sessionRef.current, term.cols, term.rows)
     })
@@ -87,6 +90,10 @@ export default function Terminal({ deviceId, online, ref }: Props): React.JSX.El
       termRef.current = null
     }
   }, [])
+
+  useEffect(() => {
+    if (active) termRef.current?.focus()
+  }, [active])
 
   useEffect(() => {
     if (!online) return

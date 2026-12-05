@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { api } from './api'
+import { AppIcon } from './icons'
 
 interface Props {
   exists: boolean
@@ -55,7 +56,10 @@ export default function LockScreen({ exists, onUnlocked, onReset }: Props): Reac
           void submit()
         }}
       >
-        <div className="brand">Jetson Manager</div>
+        <div className="lock-brand">
+          <AppIcon size={44} />
+          Jetson Manager
+        </div>
         <h2>{exists ? 'Unlock' : 'Create a master password'}</h2>
         <p className="muted small">
           {exists

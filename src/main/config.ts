@@ -2,7 +2,8 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { normalizeActions, withoutDangling } from '../shared/actionTree'
 import { CHECKS_FORMAT, normalizeChecks, normalizePrograms } from '../shared/checkTree'
-import type { Action, AppConfig, Check, CustomButton, DeviceConfig, Program } from '../shared/types'
+import { normalizeFunctions, programActions } from '../shared/functionTree'
+import type { Action, AppConfig, Check, CustomButton, DeviceConfig, JsFunction, Program } from '../shared/types'
 import { nameFromHost } from '../shared/naming'
 import { checksFilePath, configDir } from './paths'
 import { getSecrets, isUnlocked, updateSecrets } from './vault'
@@ -12,12 +13,14 @@ type StoredDevice = Omit<DeviceConfig, 'password' | 'hasPassword'>
 interface StoredConfig {
   pollIntervalMs: number
   verbose: boolean
+  developerMode: boolean
   defaultUsername: string
   devices: StoredDevice[]
   buttons: CustomButton[]
   checks: Check[]
   actions: Action[]
   programs: Program[]
+  functions: JsFunction[]
 }
 
 const DEFAULT_BUTTONS: CustomButton[] = [
@@ -30,12 +33,14 @@ const DEFAULT_BUTTONS: CustomButton[] = [
 const DEFAULT_CONFIG: StoredConfig = {
   pollIntervalMs: 3000,
   verbose: false,
+  developerMode: false,
   defaultUsername: 'nvidia',
   devices: [],
   buttons: DEFAULT_BUTTONS,
   checks: [],
   actions: [],
-  programs: []
+  programs: [],
+  functions: []
 }
 
 /**
@@ -43,12 +48,12 @@ const DEFAULT_CONFIG: StoredConfig = {
  * example when the checks file is not next to this copy of the exe), so assignments come back once the file is there.
  */
 function consistent(config: StoredConfig): StoredConfig {
-  const actions = withoutDangling(config.actions, config.checks)
+  const actions = withoutDangling(config.actions, config.checks, config.functions)
   return {
     ...config,
     devices: config.devices.map((d) => ({ ...d, name: nameFromHost(d.host) })),
     actions,
-    programs: normalizePrograms(config.programs, config.checks, actions)
+    programs: normalizePrograms(config.programs, config.checks, programActions({ actions, functions: config.functions }))
   }
 }
 
@@ -87,14 +92,19 @@ export function loadConfig(): void {
   const actions = normalizeActions((catalog as { actions?: unknown }).actions, (msg) =>
     console.error('Skipping invalid action:', msg)
   )
+  const functions = normalizeFunctions((catalog as { functions?: unknown }).functions, (msg) =>
+    console.error('Skipping invalid function:', msg)
+  )
   stored = consistent({
     pollIntervalMs: raw.pollIntervalMs ?? DEFAULT_CONFIG.pollIntervalMs,
     verbose: raw.verbose === true,
+    developerMode: raw.developerMode === true,
     defaultUsername: raw.defaultUsername ?? DEFAULT_CONFIG.defaultUsername,
     devices: raw.devices ?? [],
     buttons: raw.buttons ?? DEFAULT_BUTTONS,
     checks,
     actions,
+    functions,
     programs: (catalog.programs as Program[] | undefined) ?? []
   })
   if (hasCatalog) writtenCatalog = catalogJson()
@@ -114,7 +124,8 @@ function catalogJson(): string {
     version: 2,
     programs: stored.programs,
     checks: stored.checks,
-    actions: stored.actions
+    actions: stored.actions,
+    functions: stored.functions
   }
   return JSON.stringify(file, null, 2)
 }
@@ -126,7 +137,7 @@ function writeStored(): void {
     writeAtomic(checksFilePath(), catalog)
     writtenCatalog = catalog
   }
-  const { checks: _checks, actions: _actions, programs: _programs, ...settings } = stored
+  const { checks: _checks, actions: _actions, programs: _programs, functions: _functions, ...settings } = stored
   writeAtomic(configPath(), JSON.stringify(settings, null, 2))
 }
 
@@ -135,12 +146,14 @@ export function getPublicConfig(): AppConfig {
   return {
     pollIntervalMs: stored.pollIntervalMs,
     verbose: stored.verbose,
+    developerMode: stored.developerMode,
     defaultUsername: stored.defaultUsername,
     hasDefaultPassword: !!secrets?.defaultPassword,
     buttons: stored.buttons,
     checks: stored.checks,
     actions: stored.actions,
     programs: stored.programs,
+    functions: stored.functions,
     devices: stored.devices.map((d) => ({ ...d, hasPassword: !!secrets?.devices[d.id] }))
   }
 }
@@ -162,12 +175,16 @@ export function saveConfig(next: AppConfig): AppConfig {
   stored = consistent({
     pollIntervalMs: Math.max(1000, Math.round(next.pollIntervalMs) || DEFAULT_CONFIG.pollIntervalMs),
     verbose: next.verbose === true,
+    developerMode: next.developerMode === true,
     defaultUsername: next.defaultUsername.trim(),
     buttons: next.buttons,
     checks: normalizeChecks(next.checks, (msg) => {
       throw new Error(msg)
     }),
     actions: normalizeActions(next.actions, (msg) => {
+      throw new Error(msg)
+    }),
+    functions: normalizeFunctions(next.functions, (msg) => {
       throw new Error(msg)
     }),
     programs: next.programs,

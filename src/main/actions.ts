@@ -1,11 +1,22 @@
 import { randomUUID } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
-import { DEFAULT_COMMAND_TIMEOUT_SEC, flattenAction, type FlatStep } from '../shared/actionTree'
+import {
+  DEFAULT_COMMAND_TIMEOUT_SEC,
+  actionParams,
+  fillParams,
+  fillStep,
+  flattenAction,
+  paramLabel,
+  type FlatStep
+} from '../shared/actionTree'
 import { coreLabel, formatBytes, indexChecks, leaves, uniqueLeaves, type Catalog } from '../shared/checkTree'
-import type { ActionRun, AppConfig, Check, CoreAction, DeviceConfig, StepRun } from '../shared/types'
-import { runCore } from './checks'
+import { FUNCTION_TIMEOUT_SEC, programActions } from '../shared/functionTree'
+import type { ActionRun, AppConfig, Check, CheckResult, CoreAction, DeviceConfig, FunctionStep, StepRun } from '../shared/types'
+import { runCore, type CoreRunner } from './checks'
 import type { DeviceManager } from './devices'
+import { judge, type FunctionRunner } from './functions'
+import type { History } from './history'
 import { quotePath } from './shell'
 import { download, sftpPath, upload, type Transferred } from './transfer'
 
@@ -22,6 +33,8 @@ interface Outcome {
 interface Active {
   run: ActionRun
   stop: boolean
+  /** Ends the current step now, when it is a function. */
+  cancel?: () => void
 }
 
 const tail = (s: string): string => (s.length > MAX_OUTPUT ? '…' + s.slice(-MAX_OUTPUT) : s)
@@ -41,18 +54,23 @@ const moved = (t: Transferred): string => `${t.files} file(s), ${formatBytes(t.b
 
 /** Runs program actions on request; one at a time per device. */
 export class ActionRunner {
-  private catalog: Catalog = { checks: [], actions: [], programs: [] }
+  private catalog: Catalog = { checks: [], actions: [], programs: [], functions: [] }
   private devices: DeviceConfig[] = []
   private latest = new Map<string, ActionRun>()
   private active = new Map<string, Active>()
+  private runner: CoreRunner
 
   constructor(
     private manager: DeviceManager,
-    private emit: (run: ActionRun) => void
-  ) {}
+    private functions: FunctionRunner,
+    private emit: (run: ActionRun) => void,
+    private history: History
+  ) {
+    this.runner = { exec: manager.exec.bind(manager), functions }
+  }
 
   configure(config: AppConfig): void {
-    this.catalog = { checks: config.checks, actions: config.actions, programs: config.programs }
+    this.catalog = { checks: config.checks, actions: config.actions, programs: config.programs, functions: config.functions }
     this.devices = config.devices
     const ids = new Set(config.devices.map((d) => d.id))
     for (const id of this.latest.keys()) if (!ids.has(id)) this.latest.delete(id)
@@ -73,15 +91,30 @@ export class ActionRunner {
     if (!a || a.stop) return
     a.stop = true
     this.publish(a, { stopping: true })
+    a.cancel?.()
   }
 
   /** Starts the action and returns; progress arrives through `emit`. */
-  run(deviceId: string, actionId: string): void {
+  run(deviceId: string, actionId: string, given: Record<string, string>): void {
     const device = this.devices.find((d) => d.id === deviceId)
-    const action = this.catalog.actions.find((a) => a.id === actionId)
+    const action = programActions(this.catalog).find((a) => a.id === actionId)
     if (!device || !action) throw new Error('This device or action no longer exists.')
     if (this.active.has(deviceId)) throw new Error('An action is already running on this device.')
-    const steps = flattenAction(action, this.catalog)
+    const values: Record<string, string> = {}
+    for (const p of actionParams(action, this.catalog)) {
+      const value = Object.hasOwn(given, p.name) ? String(given[p.name]) : (p.default ?? '')
+      if (p.required && !value.trim()) throw new Error(`Enter a value for ${paramLabel(p)}.`)
+      values[p.name] = value
+    }
+    const steps = flattenAction(action, this.catalog).map((s): FlatStep => {
+      if ('action' in s) return { label: fillParams(s.label, values), action: fillStep(s.action, values) }
+      if ('fn' in s) {
+        const args = Object.fromEntries(Object.entries(s.fn.args).map(([k, v]) => [k, fillParams(v, values)]))
+        return { label: fillParams(s.label, values), fn: { ...s.fn, args } }
+      }
+      return s
+    })
+    const hasParams = Object.keys(values).length > 0
     const active: Active = {
       stop: false,
       run: {
@@ -91,7 +124,10 @@ export class ActionRunner {
         name: action.name,
         state: 'running',
         startedAt: Date.now(),
-        steps: steps.map((s): StepRun => ({ label: s.label, type: 'check' in s ? 'check' : s.action.type, state: 'pending' }))
+        params: hasParams ? values : undefined,
+        steps: steps.map(
+          (s): StepRun => ({ label: s.label, type: 'check' in s ? 'check' : 'fn' in s ? 'function' : s.action.type, state: 'pending' })
+        )
       }
     }
     this.active.set(deviceId, active)
@@ -126,35 +162,74 @@ export class ActionRunner {
       let outcome: Outcome
       try {
         const step = steps[i]
-        outcome = 'check' in step ? await this.check(device, step.check) : await this.act(device, step.action, progress)
+        outcome =
+          'check' in step
+            ? await this.check(device, step.check, a.run.name)
+            : 'fn' in step
+              ? await this.callFunction(a, device, step.fn)
+              : await this.act(device, step.action, progress)
       } catch (err) {
         outcome = { ok: false, message: (err as Error).message }
       }
       this.setStep(a, i, { state: outcome.ok ? 'pass' : 'fail', message: outcome.message, output: outcome.output })
       if (!outcome.ok) {
-        state = 'fail'
+        state = a.stop ? 'stopped' : 'fail'
         break
       }
     }
     const finished = a.run.steps.map((s): StepRun => (s.state === 'pending' ? { ...s, state: 'skipped' } : s))
     this.publish(a, { state, steps: finished, finishedAt: Date.now(), stopping: undefined })
     this.active.delete(device.id)
+    const failedAt = finished.findIndex((s) => s.state === 'fail')
+    const failed = finished[failedAt]
+    this.history.record('action', a.run.actionId, {
+      at: a.run.finishedAt!,
+      deviceId: device.id,
+      state,
+      message: failed
+        ? `Step ${failedAt + 1}, ${failed.label}: ${failed.message ?? 'failed'}`
+        : state === 'stopped'
+          ? 'Stopped'
+          : undefined,
+      tookMs: a.run.finishedAt! - a.run.startedAt,
+      params: a.run.params
+    })
   }
 
-  private async check(device: DeviceConfig, check: Check): Promise<Outcome> {
+  private async check(device: DeviceConfig, check: Check, via: string): Promise<Outcome> {
     const cores = uniqueLeaves(leaves(check, indexChecks(this.catalog.checks))).map((l) => l.core)
     if (cores.length === 0) return { ok: true, message: 'Nothing to check' }
-    const exec = this.manager.exec.bind(this.manager)
+    const startedAt = Date.now()
     const lines: string[] = []
+    const results: CheckResult[] = []
     let passed = 0
     let failure: string | undefined
     for (const core of cores) {
-      const r = await runCore(exec, device.id, core)
+      const r = await runCore(this.runner, device.id, core)
+      results.push(r)
       lines.push(`${ICON[r.state]} ${coreLabel(core)}${r.message ? `: ${r.message}` : ''}`)
       if (r.state === 'pass') passed++
       else failure ??= `${coreLabel(core)}: ${r.message ?? r.state}`
     }
+    this.history.recordChecks(device, results, startedAt, via)
     return { ok: !failure, message: failure ?? `${passed}/${cores.length} passed`, output: lines.join('\n') }
+  }
+
+  private async callFunction(a: Active, device: DeviceConfig, step: FunctionStep): Promise<Outcome> {
+    const own = this.catalog.functions.find((f) => f.id === step.functionId)?.timeoutSec
+    const run = this.functions.run(device.id, step.functionId, step.args, (step.timeoutSec ?? own ?? FUNCTION_TIMEOUT_SEC) * 1000)
+    a.cancel = run.cancel
+    try {
+      const o = await run.done
+      const j = judge(o)
+      return {
+        ok: j.state === 'pass',
+        message: j.actual ?? j.message ?? `Done in ${seconds(o.durationMs)}`,
+        output: o.logs ? tail(o.logs) : undefined
+      }
+    } finally {
+      a.cancel = undefined
+    }
   }
 
   private async act(device: DeviceConfig, step: CoreAction, progress: (message: string) => void): Promise<Outcome> {

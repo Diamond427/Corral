@@ -32,7 +32,7 @@ export interface CustomButton {
   sudo?: boolean
 }
 
-export type CoreType = 'checksum' | 'fileCount' | 'fileSize'
+export type CoreType = 'checksum' | 'fileCount' | 'fileSize' | 'function' | 'script'
 /** cksum: POSIX CRC32, built into Ubuntu and the cheapest to compute. */
 export type HashAlgorithm = 'cksum' | 'md5' | 'sha256'
 export type CountOperator = 'eq' | 'gte' | 'lte'
@@ -59,6 +59,14 @@ export interface CoreCheck {
   /** fileSize: in `sizeUnit`; on a directory every matching file must satisfy it. */
   expectedSize?: number
   sizeUnit?: SizeUnit
+  /** function: passes unless the function throws or returns false. `path` is unused. */
+  functionId?: string
+  /** function: argument values by parameter name; empty means the parameter's default. */
+  args?: Record<string, string>
+  /** script: the body of an async JavaScript function that returns true (pass) or false (fail). `path` is unused. */
+  code?: string
+  /** script: variables for the code; each one's `default` is its value. */
+  params?: ActionParam[]
 }
 
 /** Includes another check, by id, so it can be shared between checks. */
@@ -115,7 +123,32 @@ export interface ActionCall {
   actionId: string
 }
 
-export type ActionStep = CoreAction | CheckStep | ActionCall
+/** Calls a function; the step fails if it throws or returns false. */
+export interface FunctionStep {
+  kind: 'fn'
+  id: string
+  /** Optional; the UI falls back to the function's name. */
+  name: string
+  functionId: string
+  /** By parameter name; `{param}` of the action is replaced. Empty means the parameter's default. */
+  args: Record<string, string>
+  timeoutSec?: number
+}
+
+export type ActionStep = CoreAction | CheckStep | ActionCall | FunctionStep
+
+/**
+ * A value asked for before the action runs; `{name}` in commands and paths is replaced with it.
+ * Also a function's parameter, available in its code as a variable.
+ */
+export interface ActionParam {
+  id: string
+  name: string
+  /** Shown in the run dialog; the name when empty. */
+  label: string
+  default?: string
+  required?: boolean
+}
 
 /** Steps run in order; the first one that fails stops the rest. */
 export interface Action {
@@ -123,7 +156,31 @@ export interface Action {
   name: string
   /** Ask before running. */
   confirm?: boolean
+  params?: ActionParam[]
   steps: ActionStep[]
+}
+
+/** JavaScript run on this PC, with access to one device; called from checks and action steps. */
+export interface JsFunction {
+  id: string
+  name: string
+  description?: string
+  params?: ActionParam[]
+  /** The body of an async function; parameters are local variables. */
+  code: string
+  /** Seconds, when run from its button or as an action step without its own limit; a check always allows 120. */
+  timeoutSec?: number
+}
+
+/** A trial run from the function dialog. */
+export interface FunctionTestResult {
+  /** How a check calling it would end. */
+  verdict: 'pass' | 'fail' | 'error'
+  /** The returned value, as JSON. */
+  value?: string
+  message?: string
+  logs: string
+  durationMs: number
 }
 
 /** What is installed on a device; its checks and actions are offered on the device screen. */
@@ -138,7 +195,7 @@ export type StepState = 'pending' | 'running' | 'pass' | 'fail' | 'skipped'
 
 export interface StepRun {
   label: string
-  type: CoreActionType | 'check'
+  type: CoreActionType | 'check' | 'function'
   state: StepState
   message?: string
   /** Command output, or the check's core results; trimmed to the end. */
@@ -155,6 +212,8 @@ export interface ActionRun {
   state: RunState
   startedAt: number
   finishedAt?: number
+  /** The parameter values it was started with. */
+  params?: Record<string, string>
   steps: StepRun[]
   /** Set while a stop is waiting for the current step. */
   stopping?: boolean
@@ -176,6 +235,32 @@ export interface DeviceChecks {
   lastRun?: number
 }
 
+export type UsageKind = 'check' | 'action'
+
+/** One run of a check or action on a device, kept in history.json. */
+export interface UsageEntry {
+  at: number
+  deviceId: string
+  /** The device name at the time, so entries stay readable after the device is removed. */
+  device: string
+  state: 'pass' | 'fail' | 'error' | 'stopped'
+  message?: string
+  /** For a check run as a step of an action: the action's name. */
+  via?: string
+  tookMs?: number
+  /** Action parameter values. */
+  params?: Record<string, string>
+}
+
+export interface UsageHistory {
+  /** Newest first, at most HISTORY_LIMIT. */
+  recent: UsageEntry[]
+  /** The latest run on each device that still exists, newest first. */
+  lastByDevice: UsageEntry[]
+}
+
+export const HISTORY_LIMIT = 10
+
 export interface ProbeResult {
   actual?: string
   error?: string
@@ -185,9 +270,12 @@ export interface AppConfig {
   pollIntervalMs: number
   /** Show instructions, examples and long placeholders. */
   verbose: boolean
+  /** Shows developer tools in Settings, such as mock Jetsons. */
+  developerMode: boolean
   checks: Check[]
   actions: Action[]
   programs: Program[]
+  functions: JsFunction[]
   defaultUsername: string
   /** Write-only from the renderer: set to change the default password, omit to keep it. */
   defaultPassword?: string
@@ -195,6 +283,14 @@ export interface AppConfig {
   hasDefaultPassword?: boolean
   devices: DeviceConfig[]
   buttons: CustomButton[]
+}
+
+/** Fake Jetsons served by the app itself (developer mode), on 127.0.0.N. */
+export interface MockStatus {
+  running: boolean
+  hosts: { host: string; port: number }[]
+  /** The password they accept, while running. */
+  password?: string
 }
 
 export interface VaultState {
@@ -247,12 +343,21 @@ export interface JetsonApi {
   onShellData(cb: (sessionId: string, data: string) => void): () => void
   onShellExit(cb: (sessionId: string, reason: string) => void): () => void
   /** Rejects if an action is already running on that device. */
-  runAction(deviceId: string, actionId: string): Promise<void>
+  runAction(deviceId: string, actionId: string, params?: Record<string, string>): Promise<void>
   /** Stops after the current step. */
   stopAction(runId: string): Promise<void>
   /** The latest run on each device. */
   getActionRuns(): Promise<ActionRun[]>
   onActionRun(cb: (run: ActionRun) => void): () => void
+  /** Runs a function (saved or not) once on a device; `strict` judges it as a custom check (true or false only). */
+  testFunction(deviceId: string, fn: JsFunction, args: Record<string, string>, strict?: boolean): Promise<FunctionTestResult>
+  getHistory(kind: UsageKind, id: string): Promise<UsageHistory>
+  mockStatus(): Promise<MockStatus>
+  /** Rejects if an address is taken; nothing is left running then. */
+  startMocks(count: number, port: number, password: string): Promise<MockStatus>
+  stopMocks(): Promise<MockStatus>
+  /** Called with the check or action whose history changed. */
+  onHistory(cb: (kind: UsageKind, id: string) => void): () => void
   openConfigFolder(): Promise<void>
   pickKeyFile(): Promise<string | null>
   pickLocalPath(mode: 'file' | 'folder'): Promise<string | null>

@@ -1,6 +1,7 @@
 import { useRef, useState } from 'react'
-import { indexActions } from '../../shared/actionTree'
+import { actionParams, indexActions, paramsText } from '../../shared/actionTree'
 import { deviceCores, programOf, type Catalog } from '../../shared/checkTree'
+import { programActions } from '../../shared/functionTree'
 import type {
   Action,
   ActionRun,
@@ -13,6 +14,7 @@ import type {
 } from '../../shared/types'
 import { api, errorText, stateLabel } from './api'
 import CheckList, { summaryText } from './CheckList'
+import RunParamsDialog from './RunParamsDialog'
 import Terminal, { type TerminalHandle } from './Terminal'
 
 interface Props {
@@ -22,11 +24,11 @@ interface Props {
   source: Catalog
   checkResults?: DeviceChecks
   actionRun?: ActionRun
-  onBack(): void
+  /** Inactive tabs stay mounted but hidden, so their terminal sessions keep running. */
+  active: boolean
 }
 
 const STEP_ICON: Record<StepRun['state'], string> = { pending: '○', running: '…', pass: '✓', fail: '✗', skipped: '–' }
-
 function RunView({ run }: { run: ActionRun }): React.JSX.Element {
   const failedAt = run.steps.findIndex((s) => s.state === 'fail')
   const label =
@@ -49,6 +51,11 @@ function RunView({ run }: { run: ActionRun }): React.JSX.Element {
           {new Date(run.startedAt).toLocaleTimeString()}
           {took}
         </span>
+        {run.params && (
+          <span className="run-params small mono" title={paramsText(run.params)}>
+            {paramsText(run.params)}
+          </span>
+        )}
         <div className="spacer" />
         {run.state === 'running' && (
           <button disabled={run.stopping} onClick={() => void api.stopAction(run.runId)}>
@@ -84,16 +91,17 @@ interface LogEntry {
 }
 
 export default function DeviceView(props: Props): React.JSX.Element {
-  const { device, status, buttons, source, checkResults, actionRun, onBack } = props
+  const { device, status, buttons, source, checkResults, actionRun, active } = props
   const terminal = useRef<TerminalHandle>(null)
   const program = programOf(source, device)
-  const actionIndex = indexActions(source.actions)
+  const actionIndex = indexActions(programActions(source))
   const actions = (program?.actionIds ?? []).map((id) => actionIndex.get(id)).filter((a): a is Action => !!a)
   const busy = actionRun?.state === 'running'
   const hasChecks = deviceCores(source, device).length > 0
   const checking = checkResults?.results.some((r) => r.state === 'running') ?? false
   const [log, setLog] = useState<LogEntry[]>([])
   const [adhoc, setAdhoc] = useState('')
+  const [asking, setAsking] = useState<Action | null>(null)
   const online = status?.state === 'online'
 
   const exec = async (label: string, command: string, sudo?: boolean): Promise<void> => {
@@ -103,13 +111,19 @@ export default function DeviceView(props: Props): React.JSX.Element {
     setLog((prev) => prev.map((e) => (e.id === id ? { ...e, result } : e)))
   }
 
-  const runAction = async (a: Action): Promise<void> => {
-    if (a.confirm && !confirm(`Run "${a.name}" on ${device.name}?`)) return
+  const start = async (a: Action, params?: Record<string, string>): Promise<void> => {
     try {
-      await api.runAction(device.id, a.id)
+      await api.runAction(device.id, a.id, params)
     } catch (err) {
       alert(errorText(err))
     }
+  }
+
+  // The parameter dialog doubles as the "Ask first" confirmation.
+  const runAction = (a: Action): void => {
+    if (actionParams(a, source).length > 0) return setAsking(a)
+    if (a.confirm && !confirm(`Run "${a.name}" on ${device.name}?`)) return
+    void start(a)
   }
 
   const press = (b: CustomButton): void => {
@@ -122,9 +136,8 @@ export default function DeviceView(props: Props): React.JSX.Element {
   }
 
   return (
-    <div className="device-view">
+    <div className="device-view" hidden={!active}>
       <div className="device-head">
-        <button onClick={onBack}>← Back</button>
         <div>
           <div className="name">
             <span className={`dot ${status?.state ?? 'offline'}`} title={stateLabel(status)} /> {device.name}{' '}
@@ -150,7 +163,7 @@ export default function DeviceView(props: Props): React.JSX.Element {
       </div>
 
       <div className="device-body">
-        <Terminal ref={terminal} deviceId={device.id} online={online} />
+        <Terminal ref={terminal} deviceId={device.id} online={online} active={active} />
 
         <aside className="side">
           <section>
@@ -181,8 +194,8 @@ export default function DeviceView(props: Props): React.JSX.Element {
                     key={a.id}
                     className="action-button"
                     disabled={!online || busy}
-                    title={busy ? 'Another action is running' : `${a.steps.length} step(s)`}
-                    onClick={() => void runAction(a)}
+                    title={busy ? 'Another action is running' : `${a.name} · ${a.steps.length} step(s)`}
+                    onClick={() => runAction(a)}
                   >
                     {a.name}
                   </button>
@@ -250,6 +263,19 @@ export default function DeviceView(props: Props): React.JSX.Element {
           </section>
         </aside>
       </div>
+
+      {asking && (
+        <RunParamsDialog
+          action={asking}
+          params={actionParams(asking, source)}
+          deviceName={device.name}
+          onClose={() => setAsking(null)}
+          onRun={(values) => {
+            setAsking(null)
+            void start(asking, values)
+          }}
+        />
+      )}
     </div>
   )
 }

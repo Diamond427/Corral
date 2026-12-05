@@ -10,6 +10,8 @@ import type {
   ExecResult,
   ProbeResult
 } from '../shared/types'
+import { FUNCTION_TIMEOUT_SEC } from '../shared/functionTree'
+import { judge as judgeFunction, judgeStrict, type FunctionRunner } from './functions'
 import { quotePath, shellQuote } from './shell'
 
 const MISSING = '@@MISSING'
@@ -17,8 +19,21 @@ const CHECK_TIMEOUT_MS = 120_000
 
 export type Exec = (deviceId: string, command: string, sudo: boolean, timeoutMs: number) => Promise<ExecResult>
 
-export async function runCore(exec: Exec, deviceId: string, check: CoreCheck): Promise<CheckResult> {
-  return judge(check, await exec(deviceId, buildCommand(check), !!check.sudo, CHECK_TIMEOUT_MS))
+export interface CoreRunner {
+  exec: Exec
+  functions: FunctionRunner
+}
+
+export async function runCore(runner: CoreRunner, deviceId: string, check: CoreCheck): Promise<CheckResult> {
+  if (check.type === 'function') {
+    const outcome = await runner.functions.run(deviceId, check.functionId ?? '', check.args, FUNCTION_TIMEOUT_SEC * 1000).done
+    return { checkId: check.id, ...judgeFunction(outcome), at: Date.now() }
+  }
+  if (check.type === 'script') {
+    const outcome = await runner.functions.runCode(deviceId, check.code ?? '', check.params, FUNCTION_TIMEOUT_SEC * 1000).done
+    return { checkId: check.id, ...judgeStrict(outcome), at: Date.now() }
+  }
+  return judge(check, await runner.exec(deviceId, buildCommand(check), !!check.sudo, CHECK_TIMEOUT_MS))
 }
 
 // cksum prints "CRC BYTES NAME", the others "HASH  NAME"; only the first field is kept.
@@ -184,8 +199,9 @@ export class CheckRunner {
   private states = new Map<string, ConnState>()
 
   constructor(
-    private exec: Exec,
-    private emit: (checks: DeviceChecks) => void
+    private runner: CoreRunner,
+    private emit: (checks: DeviceChecks) => void,
+    private onFinished: (device: DeviceConfig, results: CheckResult[], startedAt: number) => void
   ) {}
 
   /** Drops results for removed devices and checks that no longer apply; does not run anything. */
@@ -228,6 +244,7 @@ export class CheckRunner {
       return
     }
     this.running.add(deviceId)
+    const startedAt = Date.now()
     try {
       const previous = new Map((this.results.get(deviceId)?.results ?? []).map((r) => [r.checkId, r]))
       let results: CheckResult[] = checks.map((c) => ({
@@ -237,18 +254,20 @@ export class CheckRunner {
       this.publish(deviceId, results)
       // One at a time: sshd limits concurrent sessions per connection (MaxSessions, default 10).
       for (const check of checks) {
-        const result = await runCore(this.exec, deviceId, check)
+        const result = await runCore(this.runner, deviceId, check)
         results = results.map((r) => (r.checkId === check.id ? result : r))
         this.publish(deviceId, results)
       }
       this.publish(deviceId, results, Date.now())
+      this.onFinished(device, results, startedAt)
     } finally {
       this.running.delete(deviceId)
     }
   }
 
   async probe(deviceId: string, check: CoreCheck): Promise<ProbeResult> {
-    const m = measure(await this.exec(deviceId, buildCommand(check), !!check.sudo, CHECK_TIMEOUT_MS))
+    if (check.type === 'function' || check.type === 'script') return { error: 'This check has no expected value to capture' }
+    const m = measure(await this.runner.exec(deviceId, buildCommand(check), !!check.sudo, CHECK_TIMEOUT_MS))
     if (m.missing) return { error: check.type === 'fileCount' ? 'Directory not found' : 'Path not found' }
     if (m.error) return { error: m.error }
     return check.type === 'fileSize' ? capturedSize(check, m.actual!) : { actual: m.actual }

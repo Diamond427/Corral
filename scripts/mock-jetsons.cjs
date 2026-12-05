@@ -1,13 +1,11 @@
 // Fake Jetson SSH servers for testing the app without hardware.
-// Usage: node scripts/mock-jetsons.cjs [count=5] [basePort=2201] [password=nvidia]
+// Usage: node scripts/mock-jetsons.cjs [count=5] [basePort=2201] [password=nvidia] [spread]
 // Accepts any username with that password (password or keyboard-interactive), or any public key.
+// "spread" puts mock N on 127.0.0.N:basePort instead of 127.0.0.1:basePort+N-1, so each gets its own device name.
+// The app's developer mode imports startMocks from here (see src/main/index.ts).
 const { Server, utils } = require('ssh2')
 
-const count = Number(process.argv[2] ?? 5)
-const basePort = Number(process.argv[3] ?? 2201)
-const password = process.argv[4] ?? 'nvidia'
-const SUDO = /^sudo -S -k -p '' sh -c '(.*)'$/s
-const hostKey = utils.generateKeyPairSync('ed25519').private
+const SUDO = /^sudo -S -k -p '' (?:env JM_HOME="\$HOME" )?sh -c '(.*)'$/s
 const MODELS = [
   'NVIDIA Jetson Orin Nano Developer Kit',
   'NVIDIA Jetson AGX Orin Developer Kit',
@@ -65,6 +63,35 @@ function respond(cmd, i) {
   if (cmd.includes('-printf .') && target !== undefined) return `${i === 1 ? 9 : 12}\n`
   if (cmd.includes('@@HOST')) return null
   return `mock-jetson-${i + 1}: ran "${cmd}"\n`
+}
+
+// The commands behind a function's device.readFile / writeFile / exists, on the SFTP sandbox below.
+function fileCommand(cmd, i) {
+  const path = require('path')
+  const fs = require('fs')
+  const unquote = (s) => s.replace(/^'|'$/g, '').replace(/'\\''/g, "'")
+  const remote = (arg) => {
+    const home = arg.match(/^"\$\{JM_HOME:-\$HOME\}"(?:\/(.*))?$/)
+    return home ? path.posix.join('/home/nvidia', unquote(home[1] ?? '')) : path.posix.resolve('/home/nvidia', unquote(arg))
+  }
+  const toLocal = (arg) => path.join(require('os').tmpdir(), `mock-jetson-${i + 1}`, ...remote(arg).split('/').filter(Boolean))
+  let m = cmd.match(/^cat -- (.+)$/s)
+  if (m) {
+    const file = toLocal(m[1])
+    return fs.existsSync(file) && fs.statSync(file).isFile()
+      ? { out: fs.readFileSync(file, 'utf-8'), code: 0 }
+      : { err: `cat: ${remote(m[1])}: No such file or directory\n`, code: 1 }
+  }
+  m = cmd.match(/^test -e (.+)$/s)
+  if (m) return { out: '', code: fs.existsSync(toLocal(m[1])) ? 0 : 1 }
+  m = cmd.match(/^printf %s '([A-Za-z0-9+/=]*)' \| base64 -d > (.+)$/s)
+  if (m) {
+    const file = toLocal(m[2])
+    if (!fs.existsSync(path.dirname(file))) return { err: `sh: can't create ${remote(m[2])}: Directory nonexistent\n`, code: 2 }
+    fs.writeFileSync(file, Buffer.from(m[1], 'base64'))
+    return { out: '', code: 0 }
+  }
+  return null
 }
 
 // SFTP sandboxed in %TEMP%\mock-jetson-N; "/" maps there and relative paths resolve to /home/nvidia.
@@ -180,12 +207,14 @@ function handleShell(stream, i) {
   })
 }
 
-for (let i = 0; i < count; i++) {
+function createServer(i, password, hostKey, log, clients) {
   const state = { user: 1000, idle: 5000, boot: Date.now() }
-  const server = new Server({ hostKeys: [hostKey] }, (client) => {
+  return new Server({ hostKeys: [hostKey] }, (client) => {
+    clients.add(client)
+    client.on('close', () => clients.delete(client))
     client
       .on('authentication', (ctx) => {
-        if (ctx.method !== 'none') console.log(`mock jetson ${i + 1}: login attempt (${ctx.method})`)
+        if (ctx.method !== 'none') log(`mock jetson ${i + 1}: login attempt (${ctx.method})`)
         if (ctx.method === 'publickey') return ctx.accept()
         if (ctx.method === 'password') return ctx.password === password ? ctx.accept() : ctx.reject()
         if (ctx.method === 'keyboard-interactive') {
@@ -209,10 +238,14 @@ for (let i = 0; i < count; i++) {
               stream.once('data', (buf) => {
                 const ok = buf.toString().replace(/\n$/, '') === password
                 const inner = sudo[1].replace(/'\\''/g, "'")
+                const file = ok ? fileCommand(inner, i) : null
                 const out = respond(inner, i)
-                if (ok) stream.write(out && out.startsWith('mock-') ? `mock-jetson-${i + 1}: ran as root "${inner}"\n` : out ?? '')
+                if (file) {
+                  stream.write(file.out ?? '')
+                  if (file.err) stream.stderr.write(file.err)
+                } else if (ok) stream.write(out && out.startsWith('mock-') ? `mock-jetson-${i + 1}: ran as root "${inner}"\n` : out ?? '')
                 else stream.stderr.write('Sorry, try again.\nsudo: 1 incorrect password attempt\n')
-                stream.exit(ok ? 0 : 1)
+                stream.exit(file ? file.code : ok ? 0 : 1)
                 stream.end()
               })
               return
@@ -220,6 +253,13 @@ for (let i = 0; i < count; i++) {
             if (info.command.includes('mock-fail')) {
               stream.stderr.write(`mock-jetson-${i + 1}: "${info.command}" failed\n`)
               stream.exit(1)
+              return stream.end()
+            }
+            const file = fileCommand(info.command, i)
+            if (file) {
+              stream.write(file.out ?? '')
+              if (file.err) stream.stderr.write(file.err)
+              stream.exit(file.code)
               return stream.end()
             }
             stream.write(respond(info.command, i) ?? statusOutput(i, state))
@@ -230,5 +270,55 @@ for (let i = 0; i < count; i++) {
       })
       .on('error', () => {})
   })
-  server.listen(basePort + i, '127.0.0.1', () => console.log(`mock jetson ${i + 1} on 127.0.0.1:${basePort + i}`))
+}
+
+/**
+ * Starts `count` mock Jetsons. Resolves once all listen, with their addresses and a close function;
+ * rejects (closing the ones that started) if any address is taken.
+ */
+async function startMocks({ count = 5, basePort = 2201, password = 'nvidia', spread = false, log = console.log } = {}) {
+  const hostKey = utils.generateKeyPairSync('ed25519').private
+  const servers = []
+  // A listening server only finishes closing once its connections end.
+  const clients = new Set()
+  const close = async () => {
+    const closed = Promise.all(servers.map((s) => new Promise((resolve) => s.close(() => resolve()))))
+    for (const c of clients) c.end()
+    await closed
+  }
+  const hosts = []
+  try {
+    for (let i = 0; i < count; i++) {
+      const server = createServer(i, password, hostKey, log, clients)
+      const [host, port] = spread ? [`127.0.0.${i + 1}`, basePort] : ['127.0.0.1', basePort + i]
+      await new Promise((resolve, reject) => {
+        server.once('error', reject)
+        server.listen(port, host, () => {
+          server.removeListener('error', reject)
+          resolve()
+        })
+      })
+      servers.push(server)
+      hosts.push({ host, port })
+      log(`mock jetson ${i + 1} on ${host}:${port}`)
+    }
+  } catch (err) {
+    await close()
+    throw err
+  }
+  return { hosts, close }
+}
+
+module.exports = { startMocks }
+
+if (require.main === module) {
+  startMocks({
+    count: Number(process.argv[2] ?? 5),
+    basePort: Number(process.argv[3] ?? 2201),
+    password: process.argv[4] ?? 'nvidia',
+    spread: process.argv[5] === 'spread'
+  }).catch((err) => {
+    console.error(err)
+    process.exit(1)
+  })
 }

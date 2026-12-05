@@ -13,6 +13,9 @@ import type {
   Program,
   SizeUnit
 } from './types'
+// Circular with these modules; only used inside functions, after every module has loaded.
+import { normalizeParams } from './actionTree'
+import { RESERVED_FUNCTION_PARAMS } from './functionTree'
 
 export type CheckSource = Pick<AppConfig, 'checks' | 'programs'>
 export type CheckIndex = Map<string, Check>
@@ -21,10 +24,18 @@ export const newId = (): string => crypto.randomUUID()
 
 export const indexChecks = (checks: Check[]): CheckIndex => new Map(checks.map((c) => [c.id, c]))
 
-export const CORE_LABEL: Record<CoreType, string> = { checksum: 'Checksum', fileCount: 'File count', fileSize: 'File size' }
+export const CORE_LABEL: Record<CoreType, string> = {
+  checksum: 'Checksum',
+  fileCount: 'File count',
+  fileSize: 'File size',
+  function: 'Custom action',
+  script: 'Custom check'
+}
 
 export function coreLabel(core: CoreCheck): string {
   if (core.name.trim()) return core.name
+  if (core.type === 'function') return 'Custom action check'
+  if (core.type === 'script') return 'Custom check'
   return `${CORE_LABEL[core.type]} ${core.path || '(no path)'}`
 }
 
@@ -109,7 +120,7 @@ export function reaches(fromId: string, toId: string, index: CheckIndex, seen = 
 }
 
 /** Everything stored in the checks file. */
-export type Catalog = Pick<AppConfig, 'checks' | 'actions' | 'programs'>
+export type Catalog = Pick<AppConfig, 'checks' | 'actions' | 'programs' | 'functions'>
 
 export function usersOf(id: string, catalog: Catalog): { checks: CheckGroup[]; actions: Action[]; programs: Program[] } {
   return {
@@ -124,6 +135,7 @@ export function usersOf(id: string, catalog: Catalog): { checks: CheckGroup[]; a
 /** Removes a check and every reference to it. */
 export function withoutCheck(catalog: Catalog, id: string): Catalog {
   return {
+    ...catalog,
     checks: catalog.checks
       .filter((c) => c.id !== id)
       .map((c) => (c.kind === 'group' ? { ...c, items: c.items.filter((p) => p.kind !== 'ref' || p.checkId !== id) } : c)),
@@ -154,10 +166,24 @@ export const str = (r: Raw, k: string): string => (typeof r[k] === 'string' ? (r
 const num = (r: Raw, k: string): number | undefined =>
   typeof r[k] === 'number' && Number.isFinite(r[k]) ? (r[k] as number) : undefined
 
+/** Function arguments: string values only; empty ones are dropped (they mean the default). */
+export function normalizeArgs(raw: unknown): Record<string, string> {
+  if (!isObject(raw)) return {}
+  return Object.fromEntries(Object.entries(raw).filter((e): e is [string, string] => typeof e[1] === 'string' && e[1] !== ''))
+}
+
 function normalizeCore(r: Raw, where: string): CoreCheck {
   const type = r.type as CoreType
   if (typeof type !== 'string' || !Object.hasOwn(CORE_LABEL, type)) throw new Error(`${where}: unknown check type "${String(r.type)}"`)
   const base = { kind: 'core' as const, id: str(r, 'id') || newId(), name: str(r, 'name'), type, path: str(r, 'path') }
+  if (type === 'function') {
+    if (!str(r, 'functionId')) throw new Error(`${where}: function check has no function`)
+    return { ...base, path: '', functionId: str(r, 'functionId'), args: normalizeArgs(r.args) }
+  }
+  if (type === 'script') {
+    const params = normalizeParams(r.params, `${where} › ${base.name || 'custom check'}`, RESERVED_FUNCTION_PARAMS)
+    return { ...base, path: '', code: str(r, 'code'), params }
+  }
   const sudo = r.sudo === true || undefined
   if (type === 'checksum') {
     const algorithm = r.algorithm === 'md5' || r.algorithm === 'sha256' ? r.algorithm : 'cksum'

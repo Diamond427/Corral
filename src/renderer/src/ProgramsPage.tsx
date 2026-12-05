@@ -1,7 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { indexActions } from '../../shared/actionTree'
 import { indexChecks, leaves, uniqueLeaves } from '../../shared/checkTree'
+import { programActions } from '../../shared/functionTree'
 import type { AppConfig, Program } from '../../shared/types'
+import Fab from './Fab'
 import Modal from './Modal'
 import { Hint, usePlaceholder } from './verbose'
 
@@ -14,7 +16,7 @@ interface Props {
 export default function ProgramsPage({ config, onSave, onChecks }: Props): React.JSX.Element {
   const [dialog, setDialog] = useState<{ program?: Program } | null>(null)
   const index = useMemo(() => indexChecks(config.checks), [config.checks])
-  const actions = useMemo(() => indexActions(config.actions), [config.actions])
+  const actions = useMemo(() => indexActions(programActions(config)), [config])
 
   return (
     <div className="settings">
@@ -69,9 +71,7 @@ export default function ProgramsPage({ config, onSave, onChecks }: Props): React
         <ProgramDialog config={config} program={dialog.program} onSave={onSave} onClose={() => setDialog(null)} />
       )}
 
-      <button className="fab" title="Add a program" aria-label="Add a program" onClick={() => setDialog({})}>
-        +
-      </button>
+      <Fab label="Add a program" onClick={() => setDialog({})} />
     </div>
   )
 }
@@ -95,7 +95,8 @@ function ProgramDialog(props: {
   useEffect(() => nameRef.current?.focus(), [])
 
   const index = indexChecks(config.checks)
-  const actions = indexActions(config.actions)
+  const actions = indexActions(programActions(config))
+  const custom = new Set(config.functions.map((f) => f.id))
   const devices = config.devices.filter((d) => original && d.programId === original.id)
   const dirty = JSON.stringify(draft) !== JSON.stringify(initial)
 
@@ -200,8 +201,9 @@ function ProgramDialog(props: {
       <LinkList
         kind="action"
         ids={draft.actionIds}
-        all={config.actions}
-        detail={(id) => `${actions.get(id)?.steps.length ?? 0} step(s)`}
+        all={[...actions.values()]}
+        custom={custom}
+        detail={(id) => (custom.has(id) ? 'JavaScript' : `${actions.get(id)?.steps.length ?? 0} step(s)`)}
         onChange={(actionIds) => update({ actionIds })}
       />
     </Modal>
@@ -213,10 +215,12 @@ function LinkList(props: {
   kind: 'check' | 'action'
   ids: string[]
   all: { id: string; name: string }[]
+  /** Ids of custom actions, badged as such. */
+  custom?: Set<string>
   detail(id: string): string
   onChange(ids: string[]): void
 }): React.JSX.Element {
-  const { kind, ids, all, detail, onChange } = props
+  const { kind, ids, all, custom, detail, onChange } = props
   const byId = new Map(all.map((x) => [x.id, x]))
   const available = all.filter((x) => !ids.includes(x.id))
   const page = kind === 'check' ? 'Checks' : 'Actions'
@@ -231,7 +235,11 @@ function LinkList(props: {
         {ids.length === 0 && <li className="muted small">No {kind}s yet.</li>}
         {ids.map((id, i) => (
           <li key={id}>
-            <span className={`badge ${kind === 'action' ? 'action-badge' : ''}`}>{kind === 'check' ? 'Check' : 'Action'}</span>
+            {custom?.has(id) ? (
+              <span className="badge function-badge">Custom action</span>
+            ) : (
+              <span className={`badge ${kind === 'action' ? 'action-badge' : ''}`}>{kind === 'check' ? 'Check' : 'Action'}</span>
+            )}
             <b>{byId.get(id)?.name ?? `(deleted ${kind})`}</b>
             <span className="muted small">{detail(id)}</span>
             <div className="spacer" />
@@ -263,6 +271,7 @@ function LinkList(props: {
         {available.map((x) => (
           <option key={x.id} value={x.id}>
             {x.name}
+            {custom?.has(x.id) ? '  (custom)' : ''}
           </option>
         ))}
       </select>

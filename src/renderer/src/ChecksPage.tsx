@@ -14,6 +14,7 @@ import {
   type CheckIndex
 } from '../../shared/checkTree'
 import type {
+  ActionParam,
   AppConfig,
   Check,
   CheckGroup,
@@ -22,10 +23,17 @@ import type {
   CoreType,
   DeviceConfig,
   DeviceStatus,
+  JsFunction,
   SizeUnit
 } from '../../shared/types'
+import { paramProblem } from '../../shared/actionTree'
+import { RESERVED_FUNCTION_PARAMS, callText, missingArg } from '../../shared/functionTree'
 import { api } from './api'
+import Fab from './Fab'
+import { JsCodeFrame, TryIt } from './CustomActionDialog'
+import FunctionArgs from './FunctionArgs'
 import Modal from './Modal'
+import UsageHistoryView, { DialogTabs } from './UsageHistory'
 import { Hint, usePlaceholder } from './verbose'
 
 interface Props {
@@ -35,15 +43,22 @@ interface Props {
 }
 
 type Kind = CoreType | 'group'
+type Tab = 'edit' | 'code' | 'test' | 'history'
+
+const trimParams = (params?: ActionParam[]): ActionParam[] | undefined =>
+  params?.length ? params.map((p) => ({ ...p, name: p.name.trim() })) : undefined
 
 const KIND_LABEL: Record<Kind, string> = { ...CORE_LABEL, group: 'Group' }
 const UNITS = Object.keys(SIZE_UNITS) as SizeUnit[]
 
 const newId = (): string => crypto.randomUUID()
 const kindOf = (c: Check): Kind => (c.kind === 'core' ? c.type : 'group')
+const isJs = (c: Check): boolean => c.kind === 'core' && (c.type === 'function' || c.type === 'script')
 
 function newCore(type: CoreType, name = '', id = newId()): CoreCheck {
   const base = { kind: 'core' as const, id, name, path: '' }
+  if (type === 'function') return { ...base, type, functionId: '', args: {} }
+  if (type === 'script') return { ...base, type, code: '' }
   if (type === 'checksum') return { ...base, type, algorithm: 'cksum', expectedHash: '' }
   const files = { pattern: '', recursive: false }
   if (type === 'fileCount') return { ...base, type, ...files, operator: 'eq', expectedCount: undefined }
@@ -63,7 +78,18 @@ function newCheck(kind: Kind, name: string, id: string): Check {
   return kind === 'group' ? { kind: 'group', id, name, items: [] } : newCore(kind, name, id)
 }
 
-function coreProblem(c: CoreCheck, label: string): string | null {
+function coreProblem(c: CoreCheck, label: string, functions: JsFunction[]): string | null {
+  if (c.type === 'function') {
+    const fn = functions.find((f) => f.id === c.functionId)
+    if (!fn) return `${label}: choose a custom action.`
+    const missing = missingArg(fn, c.args)
+    return missing ? `${label}: enter ${missing}.` : null
+  }
+  if (c.type === 'script') {
+    const problem = paramProblem(c.params ?? [], RESERVED_FUNCTION_PARAMS)
+    if (problem) return `${label}: ${problem}`
+    return c.code?.trim() ? null : `${label}: write the code.`
+  }
   if (!c.path.trim()) return `${label}: enter a path.`
   if (c.type === 'checksum' && !c.expectedHash?.trim()) return `${label}: enter or capture the expected checksum.`
   if (c.type === 'fileCount' && c.expectedCount === undefined) return `${label}: enter the expected file count.`
@@ -71,20 +97,26 @@ function coreProblem(c: CoreCheck, label: string): string | null {
   return null
 }
 
-function validate(check: Check, others: Check[]): string | null {
+function validate(check: Check, others: Check[], functions: JsFunction[]): string | null {
   const name = check.name.trim()
   if (!name) return 'Enter a name.'
   if (others.some((c) => c.name.trim().toLowerCase() === name.toLowerCase())) return `Another check is called "${name}".`
-  if (check.kind === 'core') return coreProblem(check, name)
-  if (check.items.length === 0) return 'Add a checksum, file count or file size check, or an existing check.'
+  if (check.kind === 'core') return coreProblem(check, name, functions)
+  if (check.items.length === 0) return 'Add a checksum, file count, file size, custom action or custom check, or an existing check.'
   for (const p of check.items) {
-    const problem = p.kind === 'core' ? coreProblem(p, coreLabel(p)) : null
+    const problem = p.kind === 'core' ? coreProblem(p, coreLabel(p), functions) : null
     if (problem) return problem
   }
   return null
 }
 
-function coreSummary(c: CoreCheck): string {
+function coreSummary(c: CoreCheck, functions: JsFunction[]): string {
+  if (c.type === 'function') return callText(functions.find((f) => f.id === c.functionId), c.args)
+  if (c.type === 'script') {
+    const lines = (c.code ?? '').split('\n').filter((l) => l.trim()).length
+    const values = (c.params ?? []).map((p) => `${p.name}=${JSON.stringify(p.default ?? '')}`)
+    return [`JavaScript · ${lines} line${lines === 1 ? '' : 's'}`, ...(values.length ? [values.join(', ')] : [])].join(' · ')
+  }
   const root = c.sudo ? ' · as root' : ''
   if (c.type === 'checksum') return `${c.path} · ${c.algorithm ?? 'cksum'}${root}`
   const where = `${c.path}${c.pattern ? `/${c.pattern}` : ''}${c.recursive ? ' (with subfolders)' : ''}`
@@ -93,8 +125,8 @@ function coreSummary(c: CoreCheck): string {
   return `${where} ${sign} ${c.expectedCount ?? '?'} files${root}`
 }
 
-export function describe(check: Check, index: CheckIndex): string {
-  if (check.kind === 'core') return coreSummary(check)
+export function describe(check: Check, index: CheckIndex, functions: JsFunction[]): string {
+  if (check.kind === 'core') return coreSummary(check, functions)
   const cores = uniqueLeaves(leaves(check, index))
   if (cores.length === 0) return 'Empty'
   return `${cores.length} core check(s): ${cores.map((l) => coreLabel(l.core)).join(', ')}`
@@ -125,7 +157,9 @@ export default function ChecksPage({ config, statuses, onSave }: Props): React.J
 
       <Hint>
         <p className="muted small">
-          A check is a <b>checksum</b>, <b>file count</b> or <b>file size</b> check, or a <b>group</b> of them and other existing checks
+          A check is a <b>checksum</b>, <b>file count</b> or <b>file size</b> check, a <b>custom check</b> (your own
+          JavaScript that returns true or false), a <b>custom action</b> from the Actions page, or a <b>group</b> of
+          them and other existing checks
           that passes when everything inside passes. Double-click a check to edit it, and add checks to programs on the
           Programs page. Checks only run when you press <b>Run checks</b> on a device's screen.
         </p>
@@ -144,7 +178,7 @@ export default function ChecksPage({ config, statuses, onSave }: Props): React.J
       <div className="item-list">
         {config.checks.map((check) => {
           const usedBy = usedByText(check.id, config)
-          const summary = describe(check, index)
+          const summary = describe(check, index, config.functions)
           return (
             <div
               key={check.id}
@@ -152,7 +186,11 @@ export default function ChecksPage({ config, statuses, onSave }: Props): React.J
               title="Double-click to edit"
               onDoubleClick={() => setDialog({ check })}
             >
-              <span className={`badge ${check.kind === 'group' ? 'group-badge' : ''}`}>{KIND_LABEL[kindOf(check)]}</span>
+              <span
+                className={`badge ${check.kind === 'group' ? 'group-badge' : isJs(check) ? 'function-badge' : ''}`}
+              >
+                {KIND_LABEL[kindOf(check)]}
+              </span>
               <b className="item-name">{check.name}</b>
               <span className="muted small item-summary" title={summary}>
                 {summary}
@@ -175,9 +213,7 @@ export default function ChecksPage({ config, statuses, onSave }: Props): React.J
         />
       )}
 
-      <button className="fab" title="Add a check" aria-label="Add a check" onClick={() => setDialog({})}>
-        +
-      </button>
+      <Fab label="Add a check" onClick={() => setDialog({})} />
     </div>
   )
 }
@@ -196,6 +232,7 @@ function CheckDialog(props: {
   const [draft, setDraft] = useState<Check>(initial)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
+  const [chosenTab, setTab] = useState<Tab>('edit')
   const nameRef = useRef<HTMLInputElement>(null)
   const ph = usePlaceholder()
 
@@ -206,6 +243,19 @@ function CheckDialog(props: {
   const onlineDevices = config.devices.filter((d) => statuses[d.id]?.state === 'online')
   const dirty = JSON.stringify(draft) !== JSON.stringify(initial)
   const kind = kindOf(draft)
+  const script = draft.kind === 'core' && draft.type === 'script' ? draft : null
+  const tab = !script && (chosenTab === 'code' || chosenTab === 'test') ? 'edit' : chosenTab
+  const tabs: [Tab, string][] = [
+    ...(script
+      ? ([
+          ['edit', 'General'],
+          ['code', 'Code'],
+          ['test', 'Test']
+        ] as [Tab, string][])
+      : ([['edit', 'Edit']] as [Tab, string][])),
+    ...(original ? ([['history', 'History']] as [Tab, string][]) : [])
+  ]
+  const paramNames = (script?.params ?? []).map((p) => p.name.trim()).filter(Boolean)
 
   const update = (next: Check): void => {
     setDraft(next)
@@ -227,9 +277,15 @@ function CheckDialog(props: {
   }
 
   const save = (): void => {
-    const problem = validate(draft, others)
-    if (problem) return setError(problem)
-    const next: Check = { ...draft, name: draft.name.trim() }
+    const problem = validate(draft, others, config.functions)
+    if (problem) {
+      setError(problem)
+      setTab(script && /write the code/.test(problem) ? 'code' : 'edit')
+      return
+    }
+    const next: Check = script
+      ? { ...script, name: script.name.trim(), params: trimParams(script.params) }
+      : { ...draft, name: draft.name.trim() }
     const checks = original ? config.checks.map((c) => (c.id === original.id ? next : c)) : [...config.checks, next]
     void commit({ ...config, checks })
   }
@@ -246,9 +302,10 @@ function CheckDialog(props: {
 
   return (
     <Modal
-      className="check-dialog"
+      className={`check-dialog ${script ? 'code-dialog' : ''}`}
       title={original ? `Edit ${original.name}` : 'Add a check'}
       onClose={close}
+      head={tabs.length > 1 && <DialogTabs value={tab} onChange={setTab} tabs={tabs} />}
       foot={
         <>
           {error && <span className="msg-error small dialog-error">{error}</span>}
@@ -265,33 +322,70 @@ function CheckDialog(props: {
         </>
       }
     >
-      <div className="form-grid wide">
-        <label>Name</label>
-        <input
-          ref={nameRef}
-          className="check-title"
-          placeholder={ph('e.g. Model files')}
-          value={draft.name}
-          onChange={(e) => update({ ...draft, name: e.target.value })}
-        />
-        <label>Type</label>
-        {original ? (
-          <span>{KIND_LABEL[kind]}</span>
+      {original && tab === 'history' && <UsageHistoryView kind="check" id={original.id} config={config} />}
+      {/* Panels stay mounted behind the other tabs so the code editor keeps its undo history. */}
+      {script && (
+        <>
+          <div className="tab-panel code-tab" hidden={tab !== 'code'}>
+            <JsCodeFrame
+              check
+              params={paramNames}
+              height="fill"
+              value={script.code ?? ''}
+              placeholder={ph(SCRIPT_EXAMPLE, '')}
+              onChange={(code) => update({ ...script, code })}
+            />
+          </div>
+          <div className="tab-panel" hidden={tab !== 'test'}>
+            <TryIt online={onlineDevices} fn={scriptFn(script)} strict />
+          </div>
+        </>
+      )}
+      <div className="tab-panel" hidden={tab !== 'edit'}>
+        <div className="form-grid wide">
+          <label>Name</label>
+          <input
+            ref={nameRef}
+            className="check-title"
+            placeholder={ph('e.g. Model files')}
+            value={draft.name}
+            onChange={(e) => update({ ...draft, name: e.target.value })}
+          />
+          <label>Type</label>
+          {original ? (
+            <span>{KIND_LABEL[kind]}</span>
+          ) : (
+            <select value={kind} onChange={(e) => update(newCheck(e.target.value as Kind, draft.name, draft.id))}>
+              <option value="checksum">Checksum check</option>
+              <option value="fileCount">File count check</option>
+              <option value="fileSize">File size check</option>
+              <option value="script">Custom check (JavaScript)</option>
+              <option value="function">Custom action</option>
+              <option value="group">Group of checks</option>
+            </select>
+          )}
+        </div>
+
+        {script ? (
+          <CheckParams params={script.params ?? []} onChange={(params) => update({ ...script, params })} />
+        ) : draft.kind === 'core' ? (
+          <CoreFields
+            core={draft}
+            functions={config.functions}
+            onlineDevices={onlineDevices}
+            onChange={(patch) => update({ ...draft, ...patch })}
+          />
         ) : (
-          <select value={kind} onChange={(e) => update(newCheck(e.target.value as Kind, draft.name, draft.id))}>
-            <option value="checksum">Checksum check</option>
-            <option value="fileCount">File count check</option>
-            <option value="fileSize">File size check</option>
-            <option value="group">Group of checks</option>
-          </select>
+          <GroupEditor
+            group={draft}
+            index={index}
+            others={others}
+            functions={config.functions}
+            onlineDevices={onlineDevices}
+            onChange={update}
+          />
         )}
       </div>
-
-      {draft.kind === 'core' ? (
-        <CoreFields core={draft} onlineDevices={onlineDevices} onChange={(patch) => update({ ...draft, ...patch })} />
-      ) : (
-        <GroupEditor group={draft} index={index} others={others} onlineDevices={onlineDevices} onChange={update} />
-      )}
     </Modal>
   )
 }
@@ -328,10 +422,11 @@ function GroupEditor(props: {
   group: CheckGroup
   index: CheckIndex
   others: Check[]
+  functions: JsFunction[]
   onlineDevices: DeviceConfig[]
   onChange(group: CheckGroup): void
 }): React.JSX.Element {
-  const { group, index, others, onlineDevices, onChange } = props
+  const { group, index, others, functions, onlineDevices, onChange } = props
   const ph = usePlaceholder()
   const setItems = (items: CheckPart[]): void => onChange({ ...group, items })
 
@@ -349,13 +444,14 @@ function GroupEditor(props: {
           <PartEditor
             key={part.id}
             core={part}
+            functions={functions}
             onlineDevices={onlineDevices}
             move={move}
             onRemove={remove}
             onChange={(patch) => setItems(group.items.map((p) => (p.id === part.id ? { ...part, ...patch } : p)))}
           />
         ) : (
-          <RefRow key={part.id} target={index.get(part.checkId)} index={index} move={move} onRemove={remove} />
+          <RefRow key={part.id} target={index.get(part.checkId)} index={index} functions={functions} move={move} onRemove={remove} />
         )
       })}
       <AddMenu group={group} index={index} others={others} onAdd={(part) => setItems([...group.items, part])} />
@@ -400,6 +496,12 @@ function AddMenu(props: { group: CheckGroup; index: CheckIndex; others: Check[];
           <button onClick={() => add(newCore('fileSize'))}>
             File size check <span className="muted small">core</span>
           </button>
+          <button onClick={() => add(newCore('script'))}>
+            Custom check <span className="muted small">JavaScript</span>
+          </button>
+          <button onClick={() => add(newCore('function'))}>
+            Custom action check <span className="muted small">core</span>
+          </button>
           <button onClick={() => setMenu('existing')}>Existing check ▸</button>
         </div>
       )}
@@ -423,9 +525,9 @@ function AddMenu(props: { group: CheckGroup; index: CheckIndex; others: Check[];
   )
 }
 
-function RefRow(props: { target?: Check; index: CheckIndex; move: Move; onRemove(): void }) {
-  const { target, index, move, onRemove } = props
-  const summary = target ? describe(target, index) : ''
+function RefRow(props: { target?: Check; index: CheckIndex; functions: JsFunction[]; move: Move; onRemove(): void }) {
+  const { target, index, functions, move, onRemove } = props
+  const summary = target ? describe(target, index, functions) : ''
   return (
     <section className="panel ref-row">
       <div className="check-editor-head">
@@ -446,12 +548,13 @@ function RefRow(props: { target?: Check; index: CheckIndex; move: Move; onRemove
 
 function PartEditor(props: {
   core: CoreCheck
+  functions: JsFunction[]
   onlineDevices: DeviceConfig[]
   move: Move
   onRemove(): void
   onChange(patch: Partial<CoreCheck>): void
 }): React.JSX.Element {
-  const { core: c, onlineDevices, move, onRemove, onChange } = props
+  const { core: c, functions, onlineDevices, move, onRemove, onChange } = props
   const ph = usePlaceholder()
   return (
     <section className="panel check-editor">
@@ -469,12 +572,133 @@ function PartEditor(props: {
           Remove
         </button>
       </div>
-      <CoreFields core={c} onlineDevices={onlineDevices} onChange={onChange} />
+      <CoreFields core={c} functions={functions} onlineDevices={onlineDevices} onChange={onChange} />
     </section>
   )
 }
 
 function CoreFields(props: {
+  core: CoreCheck
+  functions: JsFunction[]
+  onlineDevices: DeviceConfig[]
+  onChange(patch: Partial<CoreCheck>): void
+}): React.JSX.Element {
+  if (props.core.type === 'function') return <FunctionFields {...props} />
+  if (props.core.type === 'script') return <ScriptFields {...props} />
+  return <MeasureFields {...props} />
+}
+
+const SCRIPT_EXAMPLE = `// Passes when the service is running.
+const state = await device.exec('systemctl is-active nvargus-daemon')
+return state.stdout.trim() === 'active'`
+
+/** How a custom check runs: as a nameless function whose parameters default to their set values. */
+const scriptFn = (c: CoreCheck): JsFunction => ({ id: c.id, name: c.name || 'Custom check', code: c.code ?? '', params: c.params })
+
+/** A custom check inside a group: parameters, a smaller editor and its own test run. */
+function ScriptFields(props: { core: CoreCheck; onlineDevices: DeviceConfig[]; onChange(patch: Partial<CoreCheck>): void }): React.JSX.Element {
+  const { core: c, onlineDevices, onChange } = props
+  const ph = usePlaceholder()
+  const names = (c.params ?? []).map((p) => p.name.trim()).filter(Boolean)
+  return (
+    <div className="script-fields">
+      <CheckParams params={c.params ?? []} onChange={(params) => onChange({ params })} />
+      <JsCodeFrame
+        check
+        params={names}
+        height={180}
+        value={c.code ?? ''}
+        placeholder={ph(SCRIPT_EXAMPLE, '')}
+        onChange={(code) => onChange({ code })}
+      />
+      <TryIt online={onlineDevices} fn={scriptFn(c)} strict />
+    </div>
+  )
+}
+
+/** A custom check's parameters: a name the code uses as a variable, and the value it holds. */
+function CheckParams(props: { params: ActionParam[]; onChange(params: ActionParam[]): void }): React.JSX.Element {
+  const { params, onChange } = props
+  const ph = usePlaceholder()
+  const set = (id: string, patch: Partial<ActionParam>): void => onChange(params.map((p) => (p.id === id ? { ...p, ...patch } : p)))
+  return (
+    <div className="check-params">
+      <h4 className="dialog-section">Parameters</h4>
+      <Hint>
+        <p className="muted small">
+          Values the code uses as variables, so they can be changed here without editing the code (for example a path or
+          a minimum size). Each one holds text: <code>Number(minSize)</code> turns it into a number. The Test tab can try
+          other values.
+        </p>
+      </Hint>
+      {params.length > 0 && (
+        <table className="table params-table">
+          <thead>
+            <tr>
+              <th>Name</th>
+              <th>Value</th>
+              <th />
+            </tr>
+          </thead>
+          <tbody>
+            {params.map((p) => (
+              <tr key={p.id}>
+                <td>
+                  <input
+                    className="mono"
+                    placeholder={ph('path', 'name')}
+                    value={p.name}
+                    onChange={(e) => set(p.id, { name: e.target.value.replace(/[{}\s]/g, '') })}
+                  />
+                </td>
+                <td className="wide">
+                  <input
+                    className="mono"
+                    placeholder={ph('e.g. /opt/app/models')}
+                    value={p.default ?? ''}
+                    onChange={(e) => set(p.id, { default: e.target.value || undefined })}
+                  />
+                </td>
+                <td>
+                  <button className="danger" onClick={() => onChange(params.filter((x) => x.id !== p.id))}>
+                    Remove
+                  </button>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+      <button onClick={() => onChange([...params, { id: newId(), name: '', label: '' }])}>+ Add parameter</button>
+    </div>
+  )
+}
+
+function FunctionFields(props: { core: CoreCheck; functions: JsFunction[]; onChange(patch: Partial<CoreCheck>): void }): React.JSX.Element {
+  const { core: c, functions, onChange } = props
+  return (
+    <div className="form-grid wide core-fields">
+      <FunctionArgs
+        functions={functions}
+        functionId={c.functionId ?? ''}
+        args={c.args ?? {}}
+        onChange={(patch) => {
+          const fn = functions.find((f) => f.id === patch.functionId)
+          // Inside a group the name is optional; the custom action's name reads better than "Custom action check".
+          onChange({ ...patch, ...(fn && !c.name.trim() ? { name: fn.name } : {}) })
+        }}
+      />
+      <Hint>
+        <span />
+        <span className="muted small">
+          Passes unless the custom action throws or returns false. A returned text or number is shown as the result.
+        </span>
+      </Hint>
+    </div>
+  )
+}
+
+function MeasureFields(props: {
   core: CoreCheck
   onlineDevices: DeviceConfig[]
   onChange(patch: Partial<CoreCheck>): void
@@ -623,7 +847,7 @@ function CoreFields(props: {
           ))}
         </select>
         <button disabled={!deviceId || !c.path.trim() || probing} onClick={() => void capture()}>
-          {probing ? 'Reading…' : `Use its ${{ checksum: 'checksum', fileCount: 'count', fileSize: 'size' }[c.type]}`}
+          {probing ? 'Reading…' : `Use its ${{ checksum: 'checksum', fileCount: 'count', fileSize: 'size', function: 'value', script: 'value' }[c.type]}`}
         </button>
         {probeMsg && <span className="muted small">{probeMsg}</span>}
       </div>

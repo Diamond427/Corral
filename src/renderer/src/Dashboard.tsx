@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { deviceChecks, deviceCores, indexChecks, leaves, programOf, uniqueLeaves, verdictOf } from '../../shared/checkTree'
 import type { AppConfig, CheckResult, DeviceChecks, DeviceConfig, DeviceStatus } from '../../shared/types'
 import { stateLabel } from './api'
+import Fab from './Fab'
 import { overall, summaryText } from './CheckList'
 import { Hint } from './verbose'
 
@@ -55,9 +56,7 @@ export default function Dashboard(props: Props): React.JSX.Element {
   )
 
   const addButton = (
-    <button className="fab" title="Add a device" aria-label="Add a device" onClick={onAdd}>
-      +
-    </button>
+    <Fab label="Add a device" onClick={onAdd} />
   )
 
   if (config.devices.length === 0) {

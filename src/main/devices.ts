@@ -211,7 +211,7 @@ class DeviceConnection {
   execAsRoot(command: string, timeoutMs = 60000): Promise<ExecResult> {
     const password = getDevicePassword(this.cfg)
     if (!password) return Promise.resolve(failed('No password stored for sudo'))
-    return this.exec(`sudo -S -k -p '' sh -c ${shellQuote(command)}`, timeoutMs, password + '\n')
+    return this.exec(`sudo -S -k -p '' env JM_HOME="$HOME" sh -c ${shellQuote(command)}`, timeoutMs, password + '\n')
   }
 
   async exec(command: string, timeoutMs = 60000, stdin?: string): Promise<ExecResult> {
