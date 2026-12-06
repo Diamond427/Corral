@@ -22,10 +22,20 @@ interface Menu {
   y: number
 }
 
+/** A filter choice remembered in localStorage, so it survives leaving the page and restarting. */
+function useStoredFilter(key: string): [string, (v: string) => void] {
+  const [value, setValue] = useState(() => localStorage.getItem(key) ?? '')
+  const set = (v: string): void => {
+    setValue(v)
+    localStorage.setItem(key, v)
+  }
+  return [value, set]
+}
+
 export default function Dashboard(props: Props): React.JSX.Element {
   const { config, statuses, checkResults, onOpen, onAdd, onEdit, onRemove } = props
-  const [group, setGroup] = useState('')
-  const [program, setProgram] = useState('')
+  const [storedGroup, setGroup] = useStoredFilter('jm.dashboardGroup')
+  const [storedProgram, setProgram] = useStoredFilter('jm.dashboardProgram')
   const [menu, setMenu] = useState<Menu | null>(null)
 
   useEffect(() => {
@@ -45,6 +55,9 @@ export default function Dashboard(props: Props): React.JSX.Element {
     () => [...new Set(config.devices.map((d) => d.group).filter((g): g is string => !!g))].sort(),
     [config.devices]
   )
+  // A remembered program or group that no longer exists filters nothing.
+  const group = groups.includes(storedGroup) ? storedGroup : ''
+  const program = storedProgram === '-' || config.programs.some((p) => p.id === storedProgram) ? storedProgram : ''
 
   const devices = useMemo(
     () =>
@@ -79,7 +92,9 @@ export default function Dashboard(props: Props): React.JSX.Element {
 
   return (
     <div className="dashboard">
-      {(config.programs.length > 0 || groups.length > 0) && (
+      <div className="settings-bar">
+        <h2>Dashboard</h2>
+        <div className="spacer" />
         <div className="toolbar">
           {config.programs.length > 0 && (
             <select value={program} onChange={(e) => setProgram(e.target.value)}>
@@ -101,7 +116,7 @@ export default function Dashboard(props: Props): React.JSX.Element {
             </select>
           )}
         </div>
-      )}
+      </div>
 
       <div className="grid">
         {devices.map((d) => (

@@ -218,7 +218,7 @@ export default function ChecksPage({ config, statuses, onSave }: Props): React.J
   )
 }
 
-function CheckDialog(props: {
+export function CheckDialog(props: {
   config: AppConfig
   statuses: Record<string, DeviceStatus>
   /** Omit to add a new check. */
@@ -227,8 +227,8 @@ function CheckDialog(props: {
   onClose(): void
 }): React.JSX.Element {
   const { config, statuses, onSave, onClose } = props
-  const [original] = useState(props.check)
-  const [initial] = useState<Check>(() => original ?? newCheck('checksum', '', newId()))
+  const [original, setOriginal] = useState(props.check)
+  const [initial, setInitial] = useState<Check>(() => original ?? newCheck('checksum', '', newId()))
   const [draft, setDraft] = useState<Check>(initial)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
@@ -265,18 +265,24 @@ function CheckDialog(props: {
     if (!dirty || confirm('Discard your changes?')) onClose()
   }
 
-  const commit = async (next: AppConfig): Promise<void> => {
+  /** With `kept`, the dialog stays open showing that saved check. */
+  const commit = async (next: AppConfig, kept?: Check): Promise<void> => {
     setSaving(true)
     try {
       await onSave(next)
-      onClose()
+      if (!kept) return onClose()
+      setOriginal(kept)
+      setInitial(kept)
+      setDraft(kept)
+      setSaving(false)
     } catch (err) {
       setError((err as Error).message)
       setSaving(false)
     }
   }
 
-  const save = (): void => {
+  const save = (keepOpen = false): void => {
+    if (saving || (original && !dirty)) return
     const problem = validate(draft, others, config.functions)
     if (problem) {
       setError(problem)
@@ -287,7 +293,7 @@ function CheckDialog(props: {
       ? { ...script, name: script.name.trim(), params: trimParams(script.params) }
       : { ...draft, name: draft.name.trim() }
     const checks = original ? config.checks.map((c) => (c.id === original.id ? next : c)) : [...config.checks, next]
-    void commit({ ...config, checks })
+    void commit({ ...config, checks }, keepOpen ? next : undefined)
   }
 
   const remove = (): void => {
@@ -305,6 +311,7 @@ function CheckDialog(props: {
       className={`check-dialog ${script ? 'code-dialog' : ''}`}
       title={original ? `Edit ${original.name}` : 'Add a check'}
       onClose={close}
+      onSave={() => save(true)}
       head={tabs.length > 1 && <DialogTabs value={tab} onChange={setTab} tabs={tabs} />}
       foot={
         <>
@@ -316,7 +323,7 @@ function CheckDialog(props: {
           )}
           <div className="spacer" />
           <button onClick={close}>Cancel</button>
-          <button className="primary" disabled={saving || (!!original && !dirty)} onClick={save}>
+          <button className="primary" disabled={saving || (!!original && !dirty)} onClick={() => save()}>
             {saving ? 'Saving…' : original ? 'Save' : 'Add check'}
           </button>
         </>

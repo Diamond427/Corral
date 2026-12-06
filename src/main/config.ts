@@ -14,6 +14,8 @@ interface StoredConfig {
   pollIntervalMs: number
   verbose: boolean
   developerMode: boolean
+  /** Programs, checks and actions can be viewed and edited; normal mode only uses them. */
+  expertMode: boolean
   defaultUsername: string
   devices: StoredDevice[]
   buttons: CustomButton[]
@@ -34,6 +36,7 @@ const DEFAULT_CONFIG: StoredConfig = {
   pollIntervalMs: 3000,
   verbose: false,
   developerMode: false,
+  expertMode: false,
   defaultUsername: 'nvidia',
   devices: [],
   buttons: DEFAULT_BUTTONS,
@@ -99,6 +102,8 @@ export function loadConfig(): void {
     pollIntervalMs: raw.pollIntervalMs ?? DEFAULT_CONFIG.pollIntervalMs,
     verbose: raw.verbose === true,
     developerMode: raw.developerMode === true,
+    // Settings saved before the mode existed were made by someone who edits programs: keep that.
+    expertMode: hasConfig ? raw.expertMode !== false : DEFAULT_CONFIG.expertMode,
     defaultUsername: raw.defaultUsername ?? DEFAULT_CONFIG.defaultUsername,
     devices: raw.devices ?? [],
     buttons: raw.buttons ?? DEFAULT_BUTTONS,
@@ -147,6 +152,7 @@ export function getPublicConfig(): AppConfig {
     pollIntervalMs: stored.pollIntervalMs,
     verbose: stored.verbose,
     developerMode: stored.developerMode,
+    expertMode: stored.expertMode,
     defaultUsername: stored.defaultUsername,
     hasDefaultPassword: !!secrets?.defaultPassword,
     buttons: stored.buttons,
@@ -176,6 +182,7 @@ export function saveConfig(next: AppConfig): AppConfig {
     pollIntervalMs: Math.max(1000, Math.round(next.pollIntervalMs) || DEFAULT_CONFIG.pollIntervalMs),
     verbose: next.verbose === true,
     developerMode: next.developerMode === true,
+    expertMode: next.expertMode === true,
     defaultUsername: next.defaultUsername.trim(),
     buttons: next.buttons,
     checks: normalizeChecks(next.checks, (msg) => {

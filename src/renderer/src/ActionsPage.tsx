@@ -199,7 +199,7 @@ export default function ActionsPage({ config, statuses, onSave }: Props): React.
   )
 }
 
-function ActionDialog(props: {
+export function ActionDialog(props: {
   config: AppConfig
   /** Omit to add a new action. */
   action?: Action
@@ -209,8 +209,8 @@ function ActionDialog(props: {
   onClose(): void
 }): React.JSX.Element {
   const { config, onSave, onClose, onSwitchType } = props
-  const [original] = useState(props.action)
-  const [initial] = useState<Action>(() => original ?? { id: newId(), name: props.initialName ?? '', steps: [] })
+  const [original, setOriginal] = useState(props.action)
+  const [initial, setInitial] = useState<Action>(() => original ?? { id: newId(), name: props.initialName ?? '', steps: [] })
   const [draft, setDraft] = useState(initial)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
@@ -234,24 +234,30 @@ function ActionDialog(props: {
     if (!dirty || confirm('Discard your changes?')) onClose()
   }
 
-  const commit = async (next: AppConfig): Promise<void> => {
+  /** With `kept`, the dialog stays open showing that saved action. */
+  const commit = async (next: AppConfig, kept?: Action): Promise<void> => {
     setSaving(true)
     try {
       await onSave(next)
-      onClose()
+      if (!kept) return onClose()
+      setOriginal(kept)
+      setInitial(kept)
+      setDraft(kept)
+      setSaving(false)
     } catch (err) {
       setError((err as Error).message)
       setSaving(false)
     }
   }
 
-  const save = (): void => {
+  const save = (keepOpen = false): void => {
+    if (saving || (original && !dirty)) return
     const problem = validate(draft, config)
     if (problem) return setError(problem)
     const params = draft.params?.map((p) => ({ ...p, name: p.name.trim() }))
     const next = { ...draft, name: draft.name.trim(), params: params?.length ? params : undefined }
     const actions = original ? config.actions.map((a) => (a.id === original.id ? next : a)) : [...config.actions, next]
-    void commit({ ...config, actions })
+    void commit({ ...config, actions }, keepOpen ? next : undefined)
   }
 
   const remove = (): void => {
@@ -269,6 +275,7 @@ function ActionDialog(props: {
       className="check-dialog"
       title={original ? `Edit ${original.name}` : 'Add an action'}
       onClose={close}
+      onSave={() => save(true)}
       head={original && <DialogTabs value={tab} onChange={setTab} />}
       foot={
         <>
@@ -280,7 +287,7 @@ function ActionDialog(props: {
           )}
           <div className="spacer" />
           <button onClick={close}>Cancel</button>
-          <button className="primary" disabled={saving || (!!original && !dirty)} onClick={save}>
+          <button className="primary" disabled={saving || (!!original && !dirty)} onClick={() => save()}>
             {saving ? 'Saving…' : original ? 'Save' : 'Add action'}
           </button>
         </>
@@ -299,7 +306,7 @@ function ActionDialog(props: {
               value={draft.name}
               onChange={(e) => update({ name: e.target.value })}
             />
-            {onSwitchType && (
+            {onSwitchType && !original && (
               <TypeSelect
                 value="steps"
                 onChange={() => {

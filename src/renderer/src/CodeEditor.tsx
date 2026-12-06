@@ -8,7 +8,9 @@ const loadMonaco = (): Promise<Monaco> => (loading ??= import('./monaco'))
 export default function CodeEditor(props: {
   value: string
   onChange(value: string): void
-  language: 'shell' | 'javascript'
+  /** A Monaco language id ('shell', 'javascript', 'json', 'plaintext', …). */
+  language: string
+  readOnly?: boolean
   placeholder?: string
   /** Starting height in px; the user can drag the bottom edge. 'fill' takes the free height of a flex column. */
   height?: number | 'fill'
@@ -16,7 +18,7 @@ export default function CodeEditor(props: {
   params?: string[]
   className?: string
 }): React.JSX.Element {
-  const { value, onChange, language, placeholder, height = 160, params } = props
+  const { value, onChange, language, readOnly = false, placeholder, height = 160, params } = props
   const fill = height === 'fill'
   const className = `${fill ? 'fill' : ''} ${props.className ?? ''}`
   const style = fill ? undefined : { height }
@@ -40,13 +42,14 @@ export default function CodeEditor(props: {
           automaticLayout: true,
           minimap: { enabled: false },
           fontSize: 13,
-          fontFamily: 'Consolas, "Cascadia Mono", monospace',
+          fontFamily: '"Cascadia Mono", Consolas, monospace',
           tabSize: 2,
           scrollBeyondLastLine: false,
           renderLineHighlight: 'line',
           lineNumbersMinChars: 3,
           wordWrap: 'off',
           placeholder,
+          readOnly,
           fixedOverflowWidgets: true,
           scrollbar: { alwaysConsumeMouseWheel: false }
         })
@@ -93,6 +96,7 @@ export default function CodeEditor(props: {
         style={style}
         spellCheck={false}
         placeholder={placeholder}
+        readOnly={readOnly}
         value={value}
         onChange={(e) => onChange(e.target.value)}
       />

@@ -8,24 +8,43 @@ interface Props {
   head?: ReactNode
   foot: ReactNode
   children: ReactNode
+  /** 0–1: a thin progress line along the top edge; null/undefined: none. */
+  progress?: number | null
+  /** Ctrl+S: save without closing. */
+  onSave?(): void
 }
 
 const FULL_KEY = 'jm.dialogFullScreen'
 
+/** The last visible dialog gets the keys (dialogs in hidden device tabs don't count). */
+export function isTopmost(el: Element | null): boolean {
+  const open = [...document.querySelectorAll('.modal-backdrop')].filter((m) => m.getClientRects().length > 0)
+  return !!el && open[open.length - 1] === el
+}
+
 /** Closes on Escape and on a click outside. React stops mousedown inside it, so outside-click handlers within must listen in the capture phase. */
-export default function Modal({ title, className, onClose, head, foot, children }: Props): React.JSX.Element {
+export default function Modal({ title, className, onClose, head, foot, children, progress, onSave }: Props): React.JSX.Element {
   const compact = /\bcompact\b/.test(className ?? '')
   const [full, setFull] = useState(() => !compact && localStorage.getItem(FULL_KEY) === '1')
 
   const backdrop = useRef<HTMLDivElement>(null)
 
+  const saveRef = useRef(onSave)
+  saveRef.current = onSave
+
   useEffect(() => {
     const onKey = (e: KeyboardEvent): void => {
-      if (e.key !== 'Escape') return
+      const saveKey = (e.ctrlKey || e.metaKey) && !e.altKey && (e.code === 'KeyS' || e.key.toLowerCase() === 's')
+      if (e.key !== 'Escape' && !saveKey) return
+      if (!isTopmost(backdrop.current)) return
+      if (saveKey) {
+        e.preventDefault()
+        if (!e.repeat) saveRef.current?.()
+        return
+      }
       // Escape in a code editor closes its own popups.
       if ((e.target as Element | null)?.closest?.('.monaco-editor')) return
-      const open = document.querySelectorAll('.modal-backdrop')
-      if (open[open.length - 1] === backdrop.current) onClose()
+      onClose()
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
@@ -40,6 +59,11 @@ export default function Modal({ title, className, onClose, head, foot, children 
   return (
     <div ref={backdrop} className="modal-backdrop" onMouseDown={onClose}>
       <div className={`modal ${className ?? ''} ${full ? 'full' : ''}`} onMouseDown={(e) => e.stopPropagation()}>
+        {progress != null && (
+          <div className="modal-progress" role="progressbar" aria-valuenow={Math.round(progress * 100)}>
+            <div style={{ width: `${Math.max(0, Math.min(1, progress)) * 100}%` }} />
+          </div>
+        )}
         <div
           className="modal-head"
           onDoubleClick={(e) => {

@@ -61,8 +61,8 @@ export default function CustomActionDialog(props: {
   onClose(): void
 }): React.JSX.Element {
   const { config, statuses, onSave, onClose, onSwitchType } = props
-  const [original] = useState(props.fn)
-  const [initial] = useState<JsFunction>(() => original ?? { id: newId(), name: props.initialName ?? '', code: '' })
+  const [original, setOriginal] = useState(props.fn)
+  const [initial, setInitial] = useState<JsFunction>(() => original ?? { id: newId(), name: props.initialName ?? '', code: '' })
   const [draft, setDraft] = useState(initial)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
@@ -83,18 +83,24 @@ export default function CustomActionDialog(props: {
     if (!dirty || confirm('Discard your changes?')) onClose()
   }
 
-  const commit = async (next: AppConfig): Promise<void> => {
+  /** With `kept`, the dialog stays open showing that saved custom action. */
+  const commit = async (next: AppConfig, kept?: JsFunction): Promise<void> => {
     setSaving(true)
     try {
       await onSave(next)
-      onClose()
+      if (!kept) return onClose()
+      setOriginal(kept)
+      setInitial(kept)
+      setDraft(kept)
+      setSaving(false)
     } catch (err) {
       setError((err as Error).message)
       setSaving(false)
     }
   }
 
-  const save = (): void => {
+  const save = (keepOpen = false): void => {
+    if (saving || (original && !dirty)) return
     const problem = validate(draft, config)
     if (problem) {
       setError(problem[0])
@@ -104,7 +110,7 @@ export default function CustomActionDialog(props: {
     const p = draft.params?.map((x) => ({ ...x, name: x.name.trim() }))
     const next = { ...draft, name: draft.name.trim(), description: draft.description?.trim() || undefined, params: p?.length ? p : undefined }
     const functions = original ? config.functions.map((f) => (f.id === original.id ? next : f)) : [...config.functions, next]
-    void commit({ ...config, functions })
+    void commit({ ...config, functions }, keepOpen ? next : undefined)
   }
 
   const remove = (): void => {
@@ -124,6 +130,7 @@ export default function CustomActionDialog(props: {
       className="check-dialog function-dialog code-dialog"
       title={original ? `Edit ${original.name}` : 'Add an action'}
       onClose={close}
+      onSave={() => save(true)}
       head={<DialogTabs value={tab} onChange={setTab} tabs={original ? [...TABS, ['history', 'History']] : TABS} />}
       foot={
         <>
@@ -135,7 +142,7 @@ export default function CustomActionDialog(props: {
           )}
           <div className="spacer" />
           <button onClick={close}>Cancel</button>
-          <button className="primary" disabled={saving || (!!original && !dirty)} onClick={save}>
+          <button className="primary" disabled={saving || (!!original && !dirty)} onClick={() => save()}>
             {saving ? 'Saving…' : original ? 'Save' : 'Add action'}
           </button>
         </>
@@ -152,7 +159,7 @@ export default function CustomActionDialog(props: {
             value={draft.name}
             onChange={(e) => update({ name: e.target.value })}
           />
-          {onSwitchType && (
+          {onSwitchType && !original && (
             <TypeSelect
               value="custom"
               onChange={() => {

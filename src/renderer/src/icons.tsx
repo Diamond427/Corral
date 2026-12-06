@@ -90,6 +90,84 @@ export const LockIcon = (p: IconProps): React.JSX.Element => (
   </Stroke>
 )
 
+export const LeftPanelIcon = (p: IconProps): React.JSX.Element => (
+  <Stroke {...p}>
+    <rect x="3" y="4" width="18" height="16" rx="2" />
+    <path d="M9 4v16" />
+  </Stroke>
+)
+
+export const RightPanelIcon = (p: IconProps): React.JSX.Element => (
+  <Stroke {...p}>
+    <rect x="3" y="4" width="18" height="16" rx="2" />
+    <path d="M15 4v16" />
+  </Stroke>
+)
+
+export const FolderIcon = (p: IconProps): React.JSX.Element => (
+  <Stroke {...p}>
+    <path d="M3.5 7.5a2 2 0 0 1 2-2h4l2 2.5h7a2 2 0 0 1 2 2v7.5a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z" />
+  </Stroke>
+)
+
+export const FileIcon = (p: IconProps): React.JSX.Element => (
+  <Stroke {...p}>
+    <path d="M14 3.5H7a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8.5z" />
+    <path d="M14 3.5v5h5" />
+  </Stroke>
+)
+
+export const UpIcon = (p: IconProps): React.JSX.Element => (
+  <Stroke {...p}>
+    <path d="M12 19V5M6 11l6-6 6 6" />
+  </Stroke>
+)
+
+export const HomeIcon = (p: IconProps): React.JSX.Element => (
+  <Stroke {...p}>
+    <path d="M4 11l8-7 8 7M6 9.5V20h12V9.5" />
+  </Stroke>
+)
+
+export const RefreshIcon = (p: IconProps): React.JSX.Element => (
+  <Stroke {...p}>
+    <path d="M20 12a8 8 0 1 1-2.3-5.7M20 4v5h-5" />
+  </Stroke>
+)
+
+export const UploadIcon = (p: IconProps): React.JSX.Element => (
+  <Stroke {...p}>
+    <path d="M12 15V4M7 9l5-5 5 5M4.5 15v3.5a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2V15" />
+  </Stroke>
+)
+
+export const DownloadIcon = (p: IconProps): React.JSX.Element => (
+  <Stroke {...p}>
+    <path d="M12 4v11M7 10l5 5 5-5M4.5 15v3.5a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2V15" />
+  </Stroke>
+)
+
+export const EditIcon = (p: IconProps): React.JSX.Element => (
+  <Stroke {...p}>
+    <path d="M15.5 4.5l4 4L8 20H4v-4z" />
+    <path d="M13 7l4 4" />
+  </Stroke>
+)
+
+export const EyeIcon = (p: IconProps): React.JSX.Element => (
+  <Stroke {...p}>
+    <path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z" />
+    <circle cx="12" cy="12" r="3" />
+  </Stroke>
+)
+
+export const EyeOffIcon = (p: IconProps): React.JSX.Element => (
+  <Stroke {...p}>
+    <path d="M10.6 5.6A9.6 9.6 0 0 1 12 5.5c6 0 9.5 6.5 9.5 6.5a17 17 0 0 1-2.6 3.4M6.6 6.6C3.9 8.3 2.5 12 2.5 12S6 18.5 12 18.5c1.9 0 3.5-.6 4.9-1.5" />
+    <path d="M9.9 9.9a3 3 0 0 0 4.2 4.2M3 3l18 18" />
+  </Stroke>
+)
+
 export const CloseIcon = (): React.JSX.Element => (
   <svg viewBox="0 0 10 10" width="10" height="10" aria-hidden="true">
     <path d="M1.5 1.5l7 7M8.5 1.5l-7 7" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />

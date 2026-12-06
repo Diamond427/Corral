@@ -1,6 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import type { SFTPWrapper, Stats } from 'ssh2'
+import type { RemoteEntry, RemoteFileHead, RemoteListing } from '../shared/types'
 
 /** Bytes copied so far and in total. */
 export type Progress = (done: number, total: number) => void
@@ -59,6 +60,82 @@ async function copyAll(
     progress(done, total)
   }
   return { files: items.length, bytes: total }
+}
+
+/** Lists a device folder: folders first, then by name; symbolic links show what they point to. */
+export async function listDir(sftp: SFTPWrapper, dir: string): Promise<RemoteListing> {
+  const real = await call<string>((cb) => sftp.realpath(sftpPath(dir), cb))
+  const raw = await call<{ filename: string; attrs: Stats }[]>((cb) => sftp.readdir(real, cb))
+  const entries = await Promise.all(
+    raw
+      .filter((e) => e.filename !== '.' && e.filename !== '..')
+      .map(async ({ filename, attrs }): Promise<RemoteEntry> => {
+        const link = attrs.isSymbolicLink()
+        const target = link ? await remoteStat(sftp, path.posix.join(real, filename)) : attrs
+        const kind = target?.isDirectory() ? 'dir' : target?.isFile() ? 'file' : 'other'
+        return { name: filename, kind, ...(link ? { link } : {}), size: target?.size ?? 0, mtime: (target ?? attrs).mtime ?? 0 }
+      })
+  )
+  const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' })
+  entries.sort((a, b) => Number(b.kind === 'dir') - Number(a.kind === 'dir') || collator.compare(a.name, b.name))
+  return { path: real, entries }
+}
+
+/** The first `max` bytes of a device file, for previews. */
+export async function readHead(sftp: SFTPWrapper, file: string, max: number, progress?: Progress): Promise<RemoteFileHead> {
+  const st = await remoteStat(sftp, file)
+  if (!st) throw new Error(`${file} not found on the device`)
+  if (!st.isFile()) throw new Error(`${file} is not a file`)
+  const length = Math.min(st.size, max)
+  if (length === 0) return { data: new Uint8Array(), size: st.size, mtime: st.mtime, truncated: false }
+  const chunks: Buffer[] = []
+  let done = 0
+  await new Promise<void>((resolve, reject) => {
+    sftp
+      .createReadStream(file, { start: 0, end: length - 1 })
+      .on('data', (c: Buffer) => {
+        chunks.push(c)
+        done += c.length
+        progress?.(done, length)
+      })
+      .on('error', reject)
+      .on('end', resolve)
+      .on('close', resolve)
+  })
+  return { data: new Uint8Array(Buffer.concat(chunks)), size: st.size, mtime: st.mtime, truncated: length < st.size }
+}
+
+/** Thrown by `writeRemote` when the file changed on the device after it was read. */
+export const CHANGED_ON_DEVICE = 'changed on the device since it was opened'
+
+/**
+ * Replaces the content of an existing device file, keeping its permissions. With `expectMtime`, refuses when the
+ * file was modified since (someone else edited it).
+ */
+export async function writeRemote(
+  sftp: SFTPWrapper,
+  file: string,
+  data: Uint8Array,
+  expectMtime?: number
+): Promise<{ size: number; mtime: number }> {
+  const st = await remoteStat(sftp, file)
+  if (!st) throw new Error(`${file} not found on the device`)
+  if (!st.isFile()) throw new Error(`${file} is not a file`)
+  if (expectMtime !== undefined && st.mtime !== expectMtime) throw new Error(`${path.posix.basename(file)} ${CHANGED_ON_DEVICE}`)
+  await new Promise<void>((resolve, reject) => {
+    // ssh2 chmods the file to `mode` after opening it; pass the current one so nothing changes.
+    const out = sftp.createWriteStream(file, { mode: st.mode & 0o7777 })
+    out.on('error', reject).on('close', resolve)
+    out.end(Buffer.from(data))
+  })
+  const after = await remoteStat(sftp, file)
+  return { size: after?.size ?? data.length, mtime: after?.mtime ?? 0 }
+}
+
+/** Renames a device file or folder; refuses to replace an existing one. */
+export async function renameRemote(sftp: SFTPWrapper, from: string, to: string): Promise<void> {
+  if (await remoteStat(sftp, to)) throw new Error(`${path.posix.basename(to)} already exists`)
+  await call<void>((cb) => sftp.rename(from, to, cb))
 }
 
 /** Copies a file or folder on this PC into `remoteDir` on the device, creating folders as needed. */

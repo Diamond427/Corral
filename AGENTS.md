@@ -21,11 +21,18 @@ This file is the context for any AI agent or developer continuing the work. Keep
   - Add/edit dialogs are a fixed **960 × 720 px maximum**, centred, shrinking to keep a 24 px margin in small
     windows (`.modal` in `styles.css`). Every non-compact dialog has a **full screen** toggle (button at the right
     of the title, or double-click the title bar); the choice is remembered in `localStorage` (`jm.dialogFullScreen`).
+  - **Ctrl+S** in an add/edit dialog saves without closing (the button reads "Saving…" meanwhile; an add dialog
+    becomes the edit dialog of what it saved). The Save button itself still saves and closes.
+  - **Expert / normal mode** (Settings → Mode): Programs, Checks and Actions pages exist only in expert mode;
+    normal mode just uses them. Expert mode also lets the device screen open its checks and actions for editing.
+  - Text is **not selectable** (`body { user-select: none }`) except inputs, textareas, code editors, the
+    terminal and command output (`pre.output`, or add class `selectable`).
   - Code is edited in **Monaco** (the VS Code editor, `CodeEditor.tsx`): bash for Run command steps, JavaScript with
     completion for custom actions.
   - Responsive from the minimum window size **800 × 560** up to a maximized 1920 px screen, tested with 100
  devices / checks / actions. No fixed pixel widths for content: long names end in "…" (full text in a tooltip
- where it matters), form columns shrink, the device side panel is `clamp(300px, 30vw, 480px)`, below 960 px the
+ where it matters), form columns shrink, the device side bars default to `clamp(…)` widths and give way to the
+ terminal (min 240 px) in a narrow window, below 960 px the
  sidebar shows icons only, the home tab only the app icon, and the counts drop their labels.
  - No Windows title bar: the app draws its own (`TitleBar.tsx`). Windows keeps its native minimize / maximize /
  close buttons (`titleBarOverlay`, so snap layouts work); the title bar reserves their width with
@@ -34,13 +41,15 @@ This file is the context for any AI agent or developer continuing the work. Keep
   - **Verbose mode** (Settings) shows instructions, examples and long placeholders; when off, hide them.
     Use `<Hint>` and `usePlaceholder()` from `src/renderer/src/verbose.tsx` for any explanatory text.
   - Dashboard is status-only: device cards show name, program name, one line of check summary, a small red/green
-    dot top-right for connection status, and a right-click menu (Edit / Remove). No IP on the card.
+    dot top-right for connection status, and a right-click menu (Edit / Remove). No IP on the card. The program /
+    group filters are remembered (`jm.dashboardProgram`, `jm.dashboardGroup`; a deleted one falls back to "All").
  - Device tabs are the first level of the window (Termius-style): the title bar holds a pinned **home tab** (app
  icon + "Jetson Manager"), then one tab per open device (status dot, name, program, ×; middle-click closes),
  then the online / not-online counts. Clicking a card opens its tab; Ctrl+Tab / Ctrl+Shift+Tab cycle through
  home and the devices. Several terminals stay open at once.
- - The menu lives in a left **sidebar shown only on the home tab**: Dashboard, Programs, Checks, Actions at the
- top; Settings and Lock at the bottom. Device tabs get the full window width. The home tab remembers its page.
+ - The menu lives in a left **sidebar shown only on the home tab**: Dashboard, Programs, Checks, Actions (expert
+ mode only) at the top; Settings and Lock at the bottom. Device tabs get the full window width. The home tab
+ remembers its page (a hidden one falls back to Dashboard).
   - Device name is always the last byte of its IP address (`src/shared/naming.ts`).
   - Online/offline = a plain TCP connect to port 22. Never SSH-authenticate just to check status.
   - Checks run only on demand (button on the device screen), never automatically.
@@ -62,6 +71,9 @@ This file is the context for any AI agent or developer continuing the work. Keep
   device name (use this when testing many devices). The same code runs inside the app in developer mode (Settings),
   so it must stay bundleable: export `startMocks`, keep the CLI under `require.main === module`, and keep
   `scripts/mock-jetsons.d.cts` in step. Don't run the CLI and the in-app mocks on the same port at once.
+  Each mock's files live in `%TEMP%\mock-jetson-N`; sample files (`README.txt`, `config.json`, `models/`, `logs/`,
+  `pictures/dot.png`, `.bashrc`) are written only when that folder has no home yet, so renames persist. Port 2201
+  may be taken by WPS Office on the owner's PC; tests use 2301.
 
 ## Architecture
 
@@ -119,7 +131,11 @@ in `src/main/index.ts`.
   "Try it" (IPC `functions:test`, runs the unsaved draft). The code runs on the PC with full Node rights (not a
   sandbox; it's the owner's code).
 - `transfer.ts` — SFTP `upload` (file or folder from PC into a remote folder, mkdir -p) and `download` (file or
-  folder from device into a local folder), with progress. `sftpPath` turns `~/x` into `x`.
+  folder from device into a local folder), with progress. `sftpPath` turns `~/x` into `x`. Also `listDir`,
+  `readHead` (first N bytes + size + mtime, for the preview), `writeRemote` (replaces a file's content for the
+  text editor, IPC `files:write`; passes the file's current mode because ssh2's write stream chmods to 0666
+  otherwise; with `expectMtime` it refuses with "changed on the device" if the file was modified since it was
+  read) and `renameRemote` (refuses an existing target).
 - `actions.ts` — `ActionRunner`: one run per device at a time, steps executed in order, first failure stops the
   chain and marks the rest skipped; Stop takes effect after the current step, except a running function step,
   which is ended at once (run state `stopped`). Function step args get `fillParams`; the step's message is the
@@ -136,10 +152,49 @@ in `src/main/index.ts`.
  and the sidebar's stroke icons.
 - `LockScreen.tsx` — create/unlock vault.
 - `Dashboard.tsx` — device cards + FAB + right-click menu. `DeviceDialog.tsx` — add/edit device (IP, program,
-  ▸ Advanced: port, username, auth, password/key).
-- `DeviceView.tsx` — device screen: terminal (`Terminal.tsx`, xterm) on the left; side panel with Checks
-  (Run checks, `CheckList.tsx`), Actions (the program's action buttons + live run panel with step states, output,
-  Stop), Commands (custom buttons from Settings + ad-hoc command), Output log. `Terminal` skips fitting while its
+  ▸ Advanced: port, username, group, auth, password/key), on the shared `Modal` (its form is `#device-form`).
+- `DeviceView.tsx` — device screen: file browser (left, shown by default), terminal (`Terminal.tsx`, xterm) in the
+ middle, side panel (right, hidden by default) with Checks (Run checks, `CheckList.tsx`), Actions (the program's
+ action buttons + live run panel with step states, output, Stop), Commands (custom buttons from Settings +
+ ad-hoc command), Output log. Two toggles at the right of the device header show/hide the side bars; the choice
+ is shared by all tabs and remembered (`jm.deviceFiles`, `jm.devicePanel` in localStorage). Both stay mounted
+ (`hidden`), so the browser keeps its folder. While the panel is hidden its toggle shows a yellow dot during a
+ running action/check and a red one after a failure. A `Splitter` between each side bar and the terminal resizes
+ it (pointer capture; min 180 / 260 px, the terminal keeps 240 px; double-click = default width); widths are
+ CSS variables `--files-w` / `--side-w` on `.device-body`, remembered for all tabs (`jm.filesWidth`,
+ `jm.panelWidth`, synced with the `jm-flag` event); the terminal refits through its ResizeObserver. In expert
+ mode `CheckList` rows get an edit button and open on double-click (a group's own parts open the group, a
+ referenced check opens itself) and each action button gets a joined pencil button; both open `InspectDialog`,
+ which shows the exported `CheckDialog` / `ActionDialog` / `CustomActionDialog` and saves through App's `save`.
+- `FileBrowser.tsx` — SFTP browser (IPC `files:list` → `listDir` in `transfer.ts`: realpath, folders first,
+ links show their target's kind). Up / Home / Refresh / Upload / Download (the selected items) buttons, editable path, show-hidden toggle
+ (`jm.showHiddenFiles`; eye / crossed eye icon). Multi-select like Explorer: Ctrl+click toggles, Shift+click
+ selects a range, Ctrl+A, arrows (Shift extends), Escape clears; Enter opens, Backspace goes up, F2 renames.
+ A ".." row heads every folder except `/` (double-click goes up; not selectable). Typing selects like Explorer
+ (`typeToSelect`): first name starting with the typed text from the current row, the same letter again cycles,
+ else a name containing it; a pause over 1 s (`TYPE_RESET_MS`) starts a new search; Backspace while typing edits
+ the text; the typed text shows in a small box at the bottom (red border = no match).
+ Double-click opens a folder; any file opens `FilePreview.tsx`.
+ Right-click: Open, Download… (`files:download`, several paths, asks for a PC folder, then "Open folder"), Open
+ in terminal (types `cd '<path>'`), Rename (F2; inline box, base name preselected, `files:rename`), Upload files
+ here… (`files:upload`), Copy path(s). Files dropped from Explorer upload into the shown folder
+ (`webUtils.getPathForFile` in the preload). Dragging rows out to Explorer (`files:drag`, max 200 MB) first
+ downloads them into `%TEMP%\jetson-manager-drag\<uuid>`, then calls `webContents.startDrag` (so the mouse must
+ stay down until the download is done; the status line says so); those folders are removed after an hour (at
+ the next drag) and on quit. No delete on purpose.
+- `FilePreview.tsx` — file viewer dialog (`files:read` → `readHead`): text/code in Monaco (language by
+ extension, `LANGUAGE_EXTENSIONS`: yaml, xml incl. ROS `.launch`/`.urdf`/`.xacro`, cpp incl. `.cu`, ini incl.
+ systemd units, shell, powershell, go, rust, …; CSS/HTML language ids are avoided because their workers aren't
+ bundled; JSON has its own worker), images as a blob URL (CSP `img-src blob:`) with W × H. An unknown type opens
+ the dialog asking "View as text / View as image / Download…", optionally remembered per extension
+ (`jm.viewerByExtension`, consulted by `previewKind`). Text is **editable** when fully loaded and valid UTF-8:
+ Save / Ctrl+S writes it back (`writeRemoteFile` with the mtime read, so a file changed on the device meanwhile
+ asks before replacing it), keeps CRLF line ends and a BOM if the file had them (the editor works in LF), the
+ title gets "•" while unsaved, and closing with changes asks first; after a save the folder list refreshes.
+ Text over 1 MiB / images over 10 MiB ask first; text is cut at 5 MiB (shown with a note), images over 50 MiB
+ aren't previewed; content with NUL bytes is shown as "not text". While loading, a 2 px progress line runs
+ along the dialog's top edge (`Modal` prop `progress`, 0–1); `readRemoteFile(..., onProgress)` gets
+ `files:readProgress` events (per-call token, throttled to 50 ms) from `readHead`'s progress callback. Footer: path (or the save error), Download…, Close, Save (editable text). `Terminal` skips fitting while its
   tab is hidden (zero size would shrink the remote shell) and refocuses when the tab becomes active.
 - `ProgramsPage.tsx` — program list + dialog (name, devices using it, ordered checks list, ordered actions list).
 - `ChecksPage.tsx` — check list + `CheckDialog` (type: Checksum / File count / File size / Custom check /
@@ -171,19 +226,35 @@ in `src/main/index.ts`.
 - `ParamsEditor.tsx` — parameter table shared by actions and custom actions. `FunctionArgs.tsx` — custom action
   select + one input per parameter (red * = required, default as placeholder), used by checks, action steps and
   Try it.
-- `Settings.tsx` — default username/password, poll interval, verbose mode, **developer mode**, custom buttons.
+- `Settings.tsx` — default username/password, poll interval, **mode** (normal / expert, `AppConfig.expertMode`;
+  a new install starts in normal mode, a config.json saved before the setting existed loads as expert), verbose
+  mode, **developer mode**, custom buttons.
   With developer mode saved on, a **Mock Jetsons** section starts/stops mock Jetsons inside the app (IPC
   `mocks:*`, `startMocks` imported from `scripts/mock-jetsons.cjs`, always spread on 127.0.0.N, 1–30), adds the
-  running ones as devices (user `nvidia`, own password, optional program) and removes devices on 127.x.x.x.
-  Turning developer mode off or quitting stops them.
+ running ones as devices (user `nvidia`, own password, optional program) and removes devices on 127.x.x.x.
+ Turning developer mode off or quitting stops them; saving developer mode off (only on that change, in
+ `config:save`) also removes the devices on 127.x.x.x (`isMockHost` in `naming.ts`). A busy port gives "Port N
+ is in use by another program" (on the owner's PC a WPS Office service holds 2201, so use another port there).
+ Each mock's home has sample files (`models/`, `logs/`, `README.txt`, `.bashrc`) for the file browser.
 - `UsageHistory.tsx` — History tab of the check and action dialogs ("Last used on each Jetson", including
   "Never" rows for Jetsons whose program has it, and the last 10 runs; refreshes live) + `DialogTabs` (Edit / History).
 - `RunParamsDialog.tsx` — compact (`.modal.compact`, 560 px) dialog asking for action parameter values before a run.
 - `Fab.tsx` — the round + button (SVG icon, centred with grid; a text "+" sat off-centre).
-- `Modal.tsx` — shared dialog shell (Escape closes the topmost dialog only, so dialogs can nest; backdrop click
-  closes; optional `head` at the right of the title).
+- `Modal.tsx` — shared dialog shell (Escape closes the topmost visible dialog only, so dialogs can nest and a
+  dialog left open in a hidden device tab doesn't react; backdrop click closes; optional `head` at the right of
+  the title; `onSave` = Ctrl+S). The check, action, custom action, program and device dialogs implement it as
+  `save(keepOpen)`: `original` / `initial` are state, so after a kept-open save they point at the saved item.
   Outside-click handlers inside modals must listen in the **capture phase** because Modal stops mousedown propagation.
-- `styles.css` — all styling (dark theme, CSS variables at the top).
+- `styles.css` — all styling (dark theme). Design tokens are CSS variables in `:root`; use them rather than raw
+ values: surfaces `--bg` < `--panel` < `--panel-2` < `--hover`, `--border` / `--border-strong`, text `--text` /
+ `--muted` / `--faint`, `--accent` (NVIDIA green; primary buttons are green with dark `--on-accent` text, disabled
+ ones turn neutral grey), states `--ok` / `--warn` / `--crit`, fonts `--font` (Segoe UI Variable Text, falls back
+ to Segoe UI), `--font-display` (titles), `--font-mono` (Cascadia Mono, also in Monaco and the terminal), sizes
+ `--fs-xs` 11 / `--fs-sm` 12 / `--fs` 14 / `--fs-lg` 16 / `--fs-xl` 20, `--page-pad` 24 px, `--control-h` 32 px
+ (buttons, inputs, selects), `--radius` / `--radius-lg`. `color-scheme: dark` + `accent-color` give dark native
+ scrollbars, selects and green checkboxes. Every home page starts with a sticky `.settings-bar` title row (h2);
+ section headings inside dialogs and the device side panel are small uppercase muted labels. Danger buttons
+ are outlined grey with red text, red only on hover. The terminal has its own ANSI palette in `Terminal.tsx`.
 
 ## Data model (summary; see `types.ts`)
 
@@ -288,7 +359,16 @@ password.
     on the production build passed).
   - Custom check parameters; developer mode with in-app mock Jetsons (Dec 2026; 31-point selftest passed).
  - Own title bar with device tabs as the first level, sidebar menu on the home tab, app icon (Dec 2026; 27-point
- selftest on the production build passed).
+ selftest on the production build passed). Committed as `a6fe596`.
+ - Device screen file browser + side bar toggles; leaving developer mode removes mock devices (Dec 2026;
+ 39-point selftest, the 2 misses were test expectations of "KB" instead of "KiB").
+ - File browser: multi-select (Ctrl / Shift), rename (F2 / menu), drag out to Explorer, preview dialog for text
+ and images with large-file warnings, hidden-files icon that changes (Dec 2026; 38-point selftest on the
+ production build passed; the real OS drag was simulated by recording `startDrag`).
+ - Dashboard filter remembered, files toolbar Download, unknown-type viewer choice, text editing with save,
+ more text extensions, non-selectable text, Ctrl+S save-and-stay in dialogs, expert / normal mode with
+ inspect-to-edit on the device screen, resizable device side bars (Dec 2026; 46-point selftest on the
+ production build passed).
 
 ## Open items / ideas not done yet
 

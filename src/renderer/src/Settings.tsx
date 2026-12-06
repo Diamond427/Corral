@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { nameFromHost } from '../../shared/naming'
+import { isMockHost, nameFromHost } from '../../shared/naming'
 import type { AppConfig, CustomButton, DeviceConfig, MockStatus } from '../../shared/types'
 import { api, errorText } from './api'
 import { Hint, VerboseContext } from './verbose'
@@ -37,9 +37,10 @@ export default function Settings({ config, onSave }: Props): React.JSX.Element {
     const problem = validate()
     if (problem) return setMessage({ kind: 'error', text: problem })
     setSaving(true)
+    const mocks = config.developerMode && !draft.developerMode ? draft.devices.filter(isMock).length : 0
     try {
       await onSave(draft)
-      setMessage({ kind: 'ok', text: 'Saved.' })
+      setMessage({ kind: 'ok', text: mocks ? `Saved. Removed ${mocks} mock device(s).` : 'Saved.' })
     } catch (err) {
       setMessage({ kind: 'error', text: (err as Error).message })
     } finally {
@@ -91,6 +92,23 @@ export default function Settings({ config, onSave }: Props): React.JSX.Element {
               />
               <span className="muted">seconds</span>
             </div>
+            <label>Mode</label>
+            <div className="row">
+              <select
+                className="narrow"
+                value={draft.expertMode ? 'expert' : 'normal'}
+                onChange={(e) => setDraft((d) => ({ ...d, expertMode: e.target.value === 'expert' }))}
+              >
+                <option value="normal">Normal</option>
+                <option value="expert">Expert</option>
+              </select>
+              <Hint>
+                <span className="muted small">
+                  expert mode shows the Programs, Checks and Actions pages and lets you open a device's checks and actions for
+                  editing from its screen; normal mode only runs them
+                </span>
+              </Hint>
+            </div>
             <label>Verbose</label>
             <label className="inline">
               <input
@@ -110,7 +128,8 @@ export default function Settings({ config, onSave }: Props): React.JSX.Element {
                 onChange={(e) => setDraft((d) => ({ ...d, developerMode: e.target.checked }))}
               />
               <Hint>
-                <span className="muted small">tools for trying the app without real Jetsons (mock Jetsons below)</span>
+                <span className="muted small">tools for trying the app without real Jetsons (mock Jetsons below); turning it off stops them and removes
+                  their devices (127.x.x.x)</span>
               </Hint>
             </label>
           </div>
@@ -224,7 +243,7 @@ export default function Settings({ config, onSave }: Props): React.JSX.Element {
   )
 }
 
-const isMock = (d: DeviceConfig): boolean => /^127\./.test(d.host)
+const isMock = (d: DeviceConfig): boolean => isMockHost(d.host)
 
 /** Developer mode: fake Jetsons served by this app on 127.0.0.N, and adding them as devices. */
 function MockJetsons({ config, dirty, onSave }: Props & { dirty: boolean }): React.JSX.Element {

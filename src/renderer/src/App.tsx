@@ -16,11 +16,12 @@ import { VerboseContext } from './verbose'
 
 type Page = 'dashboard' | 'programs' | 'checks' | 'actions' | 'settings'
 
-const NAV: { page: Page; label: string; icon: React.ReactNode }[] = [
+/** Pages marked expert are shown in expert mode only. */
+const NAV: { page: Page; label: string; icon: React.ReactNode; expert?: boolean }[] = [
   { page: 'dashboard', label: 'Dashboard', icon: <DashboardIcon /> },
-  { page: 'programs', label: 'Programs', icon: <ProgramsIcon /> },
-  { page: 'checks', label: 'Checks', icon: <ChecksIcon /> },
-  { page: 'actions', label: 'Actions', icon: <ActionsIcon /> }
+  { page: 'programs', label: 'Programs', icon: <ProgramsIcon />, expert: true },
+  { page: 'checks', label: 'Checks', icon: <ChecksIcon />, expert: true },
+  { page: 'actions', label: 'Actions', icon: <ActionsIcon />, expert: true }
 ]
 
 export default function App(): React.JSX.Element {
@@ -150,6 +151,8 @@ export default function App(): React.JSX.Element {
 
   const openDevices = tabs.map((id) => config.devices.find((d) => d.id === id)).filter((d) => !!d)
   const online = config.devices.filter((d) => statuses[d.id]?.state === 'online').length
+  const nav = NAV.filter((n) => config.expertMode || !n.expert)
+  const shown: Page = page === 'settings' || nav.some((n) => n.page === page) ? page : 'dashboard'
 
   return (
     <VerboseContext.Provider value={config.verbose}>
@@ -172,15 +175,15 @@ export default function App(): React.JSX.Element {
         <div className="home" hidden={activeTab !== null}>
           <aside className="sidebar">
             <nav>
-              {NAV.map((n) => (
-                <button key={n.page} className={page === n.page ? 'active' : ''} title={n.label} onClick={() => showPage(n.page)}>
+              {nav.map((n) => (
+                <button key={n.page} className={shown === n.page ? 'active' : ''} title={n.label} onClick={() => showPage(n.page)}>
                   {n.icon}
                   <span>{n.label}</span>
                 </button>
               ))}
             </nav>
             <nav>
-              <button className={page === 'settings' ? 'active' : ''} title="Settings" onClick={() => showPage('settings')}>
+              <button className={shown === 'settings' ? 'active' : ''} title="Settings" onClick={() => showPage('settings')}>
                 <SettingsIcon />
                 <span>Settings</span>
               </button>
@@ -191,11 +194,11 @@ export default function App(): React.JSX.Element {
             </nav>
           </aside>
           <main>
-            {page === 'settings' && <Settings config={config} onSave={save} />}
-            {page === 'programs' && <ProgramsPage config={config} onSave={save} onChecks={() => showPage('checks')} />}
-            {page === 'checks' && <ChecksPage config={config} statuses={statuses} onSave={save} />}
-            {page === 'actions' && <ActionsPage config={config} statuses={statuses} onSave={save} />}
-            {page === 'dashboard' && (
+            {shown === 'settings' && <Settings config={config} onSave={save} />}
+            {shown === 'programs' && <ProgramsPage config={config} onSave={save} onChecks={() => showPage('checks')} />}
+            {shown === 'checks' && <ChecksPage config={config} statuses={statuses} onSave={save} />}
+            {shown === 'actions' && <ActionsPage config={config} statuses={statuses} onSave={save} />}
+            {shown === 'dashboard' && (
               <Dashboard
                 config={config}
                 statuses={statuses}
@@ -217,7 +220,9 @@ export default function App(): React.JSX.Element {
                 device={{ ...device, username: device.username || config.defaultUsername }}
                 status={statuses[device.id]}
                 buttons={config.buttons}
-                source={config}
+                config={config}
+                statuses={statuses}
+                onSave={save}
                 checkResults={checkResults[device.id]}
                 actionRun={actionRuns[device.id]}
               />

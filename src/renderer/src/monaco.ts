@@ -1,10 +1,12 @@
 import * as monaco from 'monaco-editor'
 import EditorWorker from 'monaco-editor/editor/editor.worker?worker&inline'
+import JsonWorker from 'monaco-editor/languages/features/json/json.worker?worker&inline'
 import TsWorker from 'monaco-editor/languages/features/typescript/ts.worker?worker&inline'
 
 // Inline (blob) workers: pages loaded from file:// cannot start workers from files.
 ;(self as unknown as { MonacoEnvironment: monaco.Environment }).MonacoEnvironment = {
-  getWorker: (_id, label) => (label === 'typescript' || label === 'javascript' ? new TsWorker() : new EditorWorker())
+  getWorker: (_id, label) =>
+    label === 'typescript' || label === 'javascript' ? new TsWorker() : label === 'json' ? new JsonWorker() : new EditorWorker()
 }
 
 monaco.editor.defineTheme('jm-dark', {
@@ -12,10 +14,21 @@ monaco.editor.defineTheme('jm-dark', {
   inherit: true,
   rules: [],
   colors: {
-    'editor.background': '#0f1115',
-    'editorGutter.background': '#0f1115',
-    'editor.lineHighlightBackground': '#171a21',
-    'editorWidget.background': '#1e222b'
+    'editor.background': '#0e1013',
+    'editorGutter.background': '#0e1013',
+    'editor.lineHighlightBackground': '#15181d',
+    'editorLineNumber.foreground': '#4a515d',
+    'editorLineNumber.activeForeground': '#8f97a3',
+    'editorWidget.background': '#1c2027',
+    'editorWidget.border': '#3a414d',
+    'editorSuggestWidget.background': '#1c2027',
+    'editorSuggestWidget.border': '#3a414d',
+    'editorSuggestWidget.selectedBackground': '#1f2d40',
+    'editorHoverWidget.background': '#1c2027',
+    'editorHoverWidget.border': '#3a414d',
+    'scrollbarSlider.background': '#2c323c99',
+    'scrollbarSlider.hoverBackground': '#3c4350cc',
+    'focusBorder': '#76b90066'
   }
 })
 

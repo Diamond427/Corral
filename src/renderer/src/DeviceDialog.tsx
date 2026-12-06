@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import type { AppConfig, DeviceConfig } from '../../shared/types'
 import { nameFromHost } from '../../shared/naming'
 import { api } from './api'
+import Modal from './Modal'
 import { usePlaceholder } from './verbose'
 
 interface Props {
@@ -20,7 +21,7 @@ function hasAdvanced(d: DeviceConfig): boolean {
 export default function DeviceDialog(props: Props): React.JSX.Element {
   const { config, onSave, onClose, onRemoved } = props
   // Kept from when the dialog opened, so it doesn't turn into an add dialog once the device is removed.
-  const [device] = useState(props.device)
+  const [device, setDevice] = useState(props.device)
   const [draft, setDraft] = useState<DeviceConfig>(
     () => device ?? { id: crypto.randomUUID(), name: '', host: '', port: 22, username: '', auth: 'default' }
   )
@@ -31,13 +32,6 @@ export default function DeviceDialog(props: Props): React.JSX.Element {
   const ph = usePlaceholder()
 
   useEffect(() => first.current?.focus(), [])
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent): void => {
-      if (e.key === 'Escape') onClose()
-    }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [onClose])
 
   const set = (patch: Partial<DeviceConfig>): void => {
     setDraft((d) => ({ ...d, ...patch }))
@@ -58,7 +52,9 @@ export default function DeviceDialog(props: Props): React.JSX.Element {
     return null
   }
 
-  const save = async (): Promise<void> => {
+  /** With `keepOpen`, the dialog stays open as the edit dialog of the saved device. */
+  const save = async (keepOpen = false): Promise<void> => {
+    if (saving) return
     const problem = validate()
     if (problem) {
       if (problem.includes('Advanced')) setAdvanced(true)
@@ -68,11 +64,13 @@ export default function DeviceDialog(props: Props): React.JSX.Element {
     try {
       const host = draft.host.trim()
       const next = { ...draft, host, name: nameFromHost(host) }
-      const devices = device
-        ? config.devices.map((d) => (d.id === device.id ? next : d))
-        : [...config.devices, next]
+      const devices = device ? config.devices.map((d) => (d.id === device.id ? next : d)) : [...config.devices, next]
       await onSave({ ...config, devices })
-      onClose()
+      if (!keepOpen) return onClose()
+      const kept = { ...next, password: undefined, hasPassword: next.auth === 'custom' && (!!next.password || !!next.hasPassword) }
+      setDevice(kept)
+      setDraft(kept)
+      setSaving(false)
     } catch (err) {
       setError((err as Error).message)
       setSaving(false)
@@ -98,108 +96,13 @@ export default function DeviceDialog(props: Props): React.JSX.Element {
   }
 
   return (
-    <div className="modal-backdrop" onMouseDown={onClose}>
-      <form
-        className="modal device-dialog"
-        onMouseDown={(e) => e.stopPropagation()}
-        onSubmit={(e) => {
-          e.preventDefault()
-          void save()
-        }}
-      >
-        <div className="modal-head">
-          <h3>{device ? `Edit ${device.host}` : 'Add a Jetson'}</h3>
-        </div>
-        <div className="modal-body">
-          <div className="form-grid">
-            <label>IP address</label>
-            <input
-              ref={first}
-              className="mono"
-              placeholder={ph('192.168.1.101')}
-              value={draft.host}
-              onChange={(e) => set({ host: e.target.value.trim() })}
-            />
-            <label>Program</label>
-            <select value={draft.programId ?? ''} onChange={(e) => set({ programId: e.target.value || undefined })}>
-              <option value="">{config.programs.length === 0 ? 'No programs defined yet' : 'No program'}</option>
-              {config.programs.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.name}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <button type="button" className="link advanced-toggle" onClick={() => setAdvanced((a) => !a)}>
-            {advanced ? '▾' : '▸'} Advanced
-          </button>
-
-          {advanced && (
-            <div className="form-grid">
-              <label>Port</label>
-              <input
-                className="narrow"
-                type="number"
-                value={draft.port}
-                onChange={(e) => set({ port: Number(e.target.value) || 22 })}
-              />
-              <label>Username</label>
-              <input
-                placeholder={config.defaultUsername ? `${config.defaultUsername} (default)` : undefined}
-                value={draft.username}
-                onChange={(e) => set({ username: e.target.value.trim() })}
-              />
-              <label>Group</label>
-              <input
-                list="device-groups"
-                placeholder={ph('optional, e.g. Line A')}
-                value={draft.group ?? ''}
-                onChange={(e) => set({ group: e.target.value || undefined })}
-              />
-              <datalist id="device-groups">
-                {groups.map((g) => (
-                  <option key={g} value={g} />
-                ))}
-              </datalist>
-              <label>Login</label>
-              <select value={draft.auth} onChange={(e) => set({ auth: e.target.value as DeviceConfig['auth'] })}>
-                <option value="default">Default password</option>
-                <option value="custom">Own password</option>
-                <option value="key">SSH key</option>
-              </select>
-              {draft.auth === 'custom' && (
-                <>
-                  <label>Password</label>
-                  <input
-                    type="password"
-                    placeholder={draft.hasPassword ? ph('•••••• (stored, type to change)', 'stored') : undefined}
-                    value={draft.password ?? ''}
-                    onChange={(e) => set({ password: e.target.value || undefined })}
-                  />
-                </>
-              )}
-              {draft.auth === 'key' && (
-                <>
-                  <label>Key file</label>
-                  <div className="row">
-                    <input
-                      value={draft.privateKeyPath ?? ''}
-                      placeholder={ph('C:\\Users\\you\\.ssh\\id_ed25519')}
-                      onChange={(e) => set({ privateKeyPath: e.target.value || undefined })}
-                    />
-                    <button type="button" onClick={() => void pickKey()}>
-                      …
-                    </button>
-                  </div>
-                </>
-              )}
-            </div>
-          )}
-
-          {error && <div className="msg-error small dialog-error">{error}</div>}
-        </div>
-        <div className="modal-foot">
+    <Modal
+      className="device-dialog"
+      title={device ? `Edit ${device.host}` : 'Add a Jetson'}
+      onClose={onClose}
+      onSave={() => void save(true)}
+      foot={
+        <>
           {device && (
             <button type="button" className="danger" disabled={saving} onClick={() => void remove()}>
               Remove device
@@ -209,11 +112,107 @@ export default function DeviceDialog(props: Props): React.JSX.Element {
           <button type="button" onClick={onClose}>
             Cancel
           </button>
-          <button type="submit" className="primary" disabled={saving}>
+          <button type="submit" form="device-form" className="primary" disabled={saving}>
             {saving ? 'Saving…' : device ? 'Save' : 'Add device'}
           </button>
+        </>
+      }
+    >
+      <form
+        id="device-form"
+        onSubmit={(e) => {
+          e.preventDefault()
+          void save()
+        }}
+      >
+        <div className="form-grid">
+          <label>IP address</label>
+          <input
+            ref={first}
+            className="mono"
+            placeholder={ph('192.168.1.101')}
+            value={draft.host}
+            onChange={(e) => set({ host: e.target.value.trim() })}
+          />
+          <label>Program</label>
+          <select value={draft.programId ?? ''} onChange={(e) => set({ programId: e.target.value || undefined })}>
+            <option value="">{config.programs.length === 0 ? 'No programs defined yet' : 'No program'}</option>
+            {config.programs.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.name}
+              </option>
+            ))}
+          </select>
         </div>
+
+        <button type="button" className="link advanced-toggle" onClick={() => setAdvanced((a) => !a)}>
+          {advanced ? '▾' : '▸'} Advanced
+        </button>
+
+        {advanced && (
+          <div className="form-grid">
+            <label>Port</label>
+            <input
+              className="narrow"
+              type="number"
+              value={draft.port}
+              onChange={(e) => set({ port: Number(e.target.value) || 22 })}
+            />
+            <label>Username</label>
+            <input
+              placeholder={config.defaultUsername ? `${config.defaultUsername} (default)` : undefined}
+              value={draft.username}
+              onChange={(e) => set({ username: e.target.value.trim() })}
+            />
+            <label>Group</label>
+            <input
+              list="device-groups"
+              placeholder={ph('optional, e.g. Line A')}
+              value={draft.group ?? ''}
+              onChange={(e) => set({ group: e.target.value || undefined })}
+            />
+            <datalist id="device-groups">
+              {groups.map((g) => (
+                <option key={g} value={g} />
+              ))}
+            </datalist>
+            <label>Login</label>
+            <select value={draft.auth} onChange={(e) => set({ auth: e.target.value as DeviceConfig['auth'] })}>
+              <option value="default">Default password</option>
+              <option value="custom">Own password</option>
+              <option value="key">SSH key</option>
+            </select>
+            {draft.auth === 'custom' && (
+              <>
+                <label>Password</label>
+                <input
+                  type="password"
+                  placeholder={draft.hasPassword ? ph('•••••• (stored, type to change)', 'stored') : undefined}
+                  value={draft.password ?? ''}
+                  onChange={(e) => set({ password: e.target.value || undefined })}
+                />
+              </>
+            )}
+            {draft.auth === 'key' && (
+              <>
+                <label>Key file</label>
+                <div className="row">
+                  <input
+                    value={draft.privateKeyPath ?? ''}
+                    placeholder={ph('C:\\Users\\you\\.ssh\\id_ed25519')}
+                    onChange={(e) => set({ privateKeyPath: e.target.value || undefined })}
+                  />
+                  <button type="button" onClick={() => void pickKey()}>
+                    …
+                  </button>
+                </div>
+              </>
+            )}
+          </div>
+        )}
+
+        {error && <div className="msg-error small dialog-error">{error}</div>}
       </form>
-    </div>
+    </Modal>
   )
 }

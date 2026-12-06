@@ -84,8 +84,8 @@ function ProgramDialog(props: {
   onClose(): void
 }): React.JSX.Element {
   const { config, onSave, onClose } = props
-  const [original] = useState(props.program)
-  const [initial] = useState<Program>(() => original ?? { id: crypto.randomUUID(), name: '', checkIds: [], actionIds: [] })
+  const [original, setOriginal] = useState(props.program)
+  const [initial, setInitial] = useState<Program>(() => original ?? { id: crypto.randomUUID(), name: '', checkIds: [], actionIds: [] })
   const [draft, setDraft] = useState(initial)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
@@ -108,18 +108,24 @@ function ProgramDialog(props: {
     if (!dirty || confirm('Discard your changes?')) onClose()
   }
 
-  const commit = async (next: AppConfig): Promise<void> => {
+  /** With `kept`, the dialog stays open showing that saved program. */
+  const commit = async (next: AppConfig, kept?: Program): Promise<void> => {
     setSaving(true)
     try {
       await onSave(next)
-      onClose()
+      if (!kept) return onClose()
+      setOriginal(kept)
+      setInitial(kept)
+      setDraft(kept)
+      setSaving(false)
     } catch (err) {
       setError((err as Error).message)
       setSaving(false)
     }
   }
 
-  const save = (): void => {
+  const save = (keepOpen = false): void => {
+    if (saving || (original && !dirty)) return
     const name = draft.name.trim()
     if (!name) return setError('Enter a name.')
     if (config.programs.some((p) => p.id !== draft.id && p.name.trim().toLowerCase() === name.toLowerCase()))
@@ -128,7 +134,7 @@ function ProgramDialog(props: {
     const programs = original
       ? config.programs.map((p) => (p.id === original.id ? next : p))
       : [...config.programs, next]
-    void commit({ ...config, programs })
+    void commit({ ...config, programs }, keepOpen ? next : undefined)
   }
 
   const remove = (): void => {
@@ -150,6 +156,7 @@ function ProgramDialog(props: {
       className="program-dialog"
       title={original ? `Edit ${original.name}` : 'Add a program'}
       onClose={close}
+      onSave={() => save(true)}
       foot={
         <>
           {error && <span className="msg-error small dialog-error">{error}</span>}
@@ -160,7 +167,7 @@ function ProgramDialog(props: {
           )}
           <div className="spacer" />
           <button onClick={close}>Cancel</button>
-          <button className="primary" disabled={saving || (!!original && !dirty)} onClick={save}>
+          <button className="primary" disabled={saving || (!!original && !dirty)} onClick={() => save()}>
             {saving ? 'Saving…' : original ? 'Save' : 'Add program'}
           </button>
         </>

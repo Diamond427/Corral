@@ -74,7 +74,7 @@ function fileCommand(cmd, i) {
     const home = arg.match(/^"\$\{JM_HOME:-\$HOME\}"(?:\/(.*))?$/)
     return home ? path.posix.join('/home/nvidia', unquote(home[1] ?? '')) : path.posix.resolve('/home/nvidia', unquote(arg))
   }
-  const toLocal = (arg) => path.join(require('os').tmpdir(), `mock-jetson-${i + 1}`, ...remote(arg).split('/').filter(Boolean))
+  const toLocal = (arg) => path.join(sandbox(i), ...remote(arg).split('/').filter(Boolean))
   let m = cmd.match(/^cat -- (.+)$/s)
   if (m) {
     const file = toLocal(m[1])
@@ -95,12 +95,38 @@ function fileCommand(cmd, i) {
 }
 
 // SFTP sandboxed in %TEMP%\mock-jetson-N; "/" maps there and relative paths resolve to /home/nvidia.
+/** The mock's file system root; a new one gets sample files, an existing one is left as the user changed it. */
+function sandbox(i) {
+  const fs = require('fs')
+  const path = require('path')
+  const root = path.join(require('os').tmpdir(), `mock-jetson-${i + 1}`)
+  const home = path.join(root, 'home', 'nvidia')
+  if (fs.existsSync(home)) return root
+  const samples = {
+    '.bashrc': '# ~/.bashrc\nexport PATH=$PATH:/usr/local/cuda/bin\n',
+    'README.txt': `Mock Jetson #${i + 1}\n`,
+    'models/detector.bin': Buffer.alloc(2048, i + 1),
+    'models/classifier.bin': Buffer.alloc(1024, i + 2),
+    'logs/app.log': 'started\nrunning\n',
+    'config.json': JSON.stringify({ model: 'detector.bin', fps: 30, cameras: ['cam0', 'cam1'] }, null, 2) + '\n',
+    'pictures/dot.png': Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==',
+      'base64'
+    )
+  }
+  for (const [rel, content] of Object.entries(samples)) {
+    const file = path.join(home, ...rel.split('/'))
+    fs.mkdirSync(path.dirname(file), { recursive: true })
+    fs.writeFileSync(file, content)
+  }
+  return root
+}
+
 function handleSftp(sftp, i) {
   const fs = require('fs')
   const path = require('path')
   const { STATUS_CODE, flagsToString } = utils.sftp
-  const root = path.join(require('os').tmpdir(), `mock-jetson-${i + 1}`)
-  fs.mkdirSync(path.join(root, 'home', 'nvidia'), { recursive: true })
+  const root = sandbox(i)
   const abs = (p) => path.posix.resolve('/home/nvidia', p)
   const local = (p) => path.join(root, ...abs(p).split('/').filter(Boolean))
   const handles = new Map()
@@ -177,6 +203,12 @@ function handleSftp(sftp, i) {
       handles.delete(h.toString('hex'))
       sftp.status(reqid, STATUS_CODE.OK)
     })
+    .on('RENAME', (reqid, from, to) =>
+      guard(reqid, () => {
+        fs.renameSync(local(from), local(to))
+        sftp.status(reqid, STATUS_CODE.OK)
+      })
+    )
     .on('SETSTAT', (reqid) => sftp.status(reqid, STATUS_CODE.OK))
     .on('FSETSTAT', (reqid) => sftp.status(reqid, STATUS_CODE.OK))
 }

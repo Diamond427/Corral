@@ -1,4 +1,4 @@
-import { contextBridge, ipcRenderer, type IpcRendererEvent } from 'electron'
+import { contextBridge, ipcRenderer, webUtils, type IpcRendererEvent } from 'electron'
 import type { ActionRun, DeviceChecks, DeviceStatus, JetsonApi, UsageKind } from '../shared/types'
 
 function subscribe<A extends unknown[]>(channel: string, cb: (...args: A) => void): () => void {
@@ -6,6 +6,8 @@ function subscribe<A extends unknown[]>(channel: string, cb: (...args: A) => voi
   ipcRenderer.on(channel, listener)
   return () => ipcRenderer.removeListener(channel, listener)
 }
+
+let readToken = 0
 
 const api: JetsonApi = {
   vaultState: () => ipcRenderer.invoke('vault:state'),
@@ -34,6 +36,24 @@ const api: JetsonApi = {
   stopMocks: () => ipcRenderer.invoke('mocks:stop'),
   onHistory: (cb) => subscribe<[UsageKind, string]>('history:update', cb),
   forgetHostKey: (id) => ipcRenderer.invoke('device:forgetHostKey', id),
+  listFiles: (id, dir) => ipcRenderer.invoke('files:list', id, dir),
+  downloadFiles: (id, remotePaths) => ipcRenderer.invoke('files:download', id, remotePaths),
+  dragFiles: (id, remotePaths) => ipcRenderer.invoke('files:drag', id, remotePaths),
+  renameFile: (id, from, to) => ipcRenderer.invoke('files:rename', id, from, to),
+  readRemoteFile: async (id, p, maxBytes, onProgress) => {
+    if (!onProgress) return ipcRenderer.invoke('files:read', id, p, maxBytes)
+    const token = ++readToken
+    const off = subscribe<[number, number, number]>('files:readProgress', (t, done, total) => t === token && onProgress(done, total))
+    try {
+      return await ipcRenderer.invoke('files:read', id, p, maxBytes, token)
+    } finally {
+      off()
+    }
+  },
+  writeRemoteFile: (id, p, data, expectMtime) => ipcRenderer.invoke('files:write', id, p, data, expectMtime),
+  uploadFiles: (id, remoteDir, localPaths) => ipcRenderer.invoke('files:upload', id, remoteDir, localPaths),
+  pathForFile: (file) => webUtils.getPathForFile(file),
+  openLocalPath: (p) => ipcRenderer.invoke('app:openLocalPath', p),
   openShell: (id, cols, rows) => ipcRenderer.invoke('shell:open', id, cols, rows),
   writeShell: (sid, data) => ipcRenderer.send('shell:write', sid, data),
   resizeShell: (sid, cols, rows) => ipcRenderer.send('shell:resize', sid, cols, rows),

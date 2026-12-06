@@ -1,7 +1,9 @@
-import { app, BrowserWindow, dialog, ipcMain, shell, type WebContents } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, nativeImage, shell, type NativeImage, type WebContents } from 'electron'
+import { randomUUID } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import { startMocks } from '../../scripts/mock-jetsons.cjs'
+import { isMockHost } from '../shared/naming'
 import type { AppConfig, CoreCheck, DeviceStatus, JsFunction, MockStatus, UsageKind, VaultState } from '../shared/types'
 import { ActionRunner } from './actions'
 import { CheckRunner } from './checks'
@@ -10,6 +12,7 @@ import { DeviceManager, type ShellSink } from './devices'
 import { FunctionRunner } from './functions'
 import { History } from './history'
 import { checksFilePath, configDir } from './paths'
+import { download, listDir, readHead, renameRemote, sftpPath, upload, writeRemote } from './transfer'
 import { changeMaster, createVault, isUnlocked, lockVault, resetVault, unlockVault, vaultExists } from './vault'
 
 let mainWindow: BrowserWindow | null = null
@@ -93,6 +96,35 @@ function createWindow(): void {
   }
 }
 
+async function downloadAll(id: string, remotePaths: string[], dir: string): Promise<{ files: number; bytes: number }> {
+  let files = 0
+  let bytes = 0
+  for (const p of remotePaths) {
+    const t = await manager.withSftp(id, (sftp) => download(sftp, sftpPath(p), dir, () => {}))
+    files += t.files
+    bytes += t.bytes
+  }
+  return { files, bytes }
+}
+
+/** Dragged files are copied here first; Explorer copies them from here after the drop, so they are removed later. */
+function dragRoot(): string {
+  const root = path.join(app.getPath('temp'), 'jetson-manager-drag')
+  fs.mkdirSync(root, { recursive: true })
+  const hourAgo = Date.now() - 3600_000
+  for (const name of fs.readdirSync(root)) {
+    const p = path.join(root, name)
+    if (fs.statSync(p).mtimeMs < hourAgo) fs.rmSync(p, { recursive: true, force: true })
+  }
+  return root
+}
+
+function fallbackDragIcon(): NativeImage {
+  const px = Buffer.alloc(16 * 16 * 4)
+  for (let i = 0; i < px.length; i += 4) px.set([0x00, 0xb9, 0x76, 0xff], i)
+  return nativeImage.createFromBitmap(px, { width: 16, height: 16 })
+}
+
 let mocks: (Awaited<ReturnType<typeof startMocks>> & { password: string }) | null = null
 
 const mockStatus = (): MockStatus => (mocks ? { running: true, hosts: mocks.hosts, password: mocks.password } : { running: false, hosts: [] })
@@ -137,8 +169,10 @@ function registerIpc(): void {
 
   ipcMain.handle('config:get', () => getPublicConfig())
 
-  ipcMain.handle('config:save', (_e, next: AppConfig) => {
+  ipcMain.handle('config:save', (_e, request: AppConfig) => {
     requireUnlocked()
+    const leavingDevMode = getPublicConfig().developerMode && !request.developerMode
+    const next = leavingDevMode ? { ...request, devices: request.devices.filter((d) => !isMockHost(d.host)) } : request
     const changed = new Set(
       next.devices
         .filter((d) => (d.auth === 'custom' && d.password !== undefined) || (d.auth === 'default' && next.defaultPassword !== undefined))
@@ -151,12 +185,82 @@ function registerIpc(): void {
     return saved
   })
 
+  ipcMain.handle('files:list', (_e, id: string, dir: string) => {
+    requireUnlocked()
+    return manager.withSftp(id, (sftp) => listDir(sftp, dir))
+  })
+  ipcMain.handle('files:download', async (_e, id: string, remotePaths: string[]) => {
+    requireUnlocked()
+    const res = await dialog.showOpenDialog(mainWindow!, {
+      title: remotePaths.length === 1 ? `Save ${path.posix.basename(remotePaths[0])} into folder` : `Save ${remotePaths.length} items into folder`,
+      properties: ['openDirectory', 'createDirectory']
+    })
+    if (res.canceled || !res.filePaths[0]) return null
+    const dir = res.filePaths[0]
+    const t = await downloadAll(id, remotePaths, dir)
+    return { dir, ...t }
+  })
+  ipcMain.handle('files:drag', async (e, id: string, remotePaths: string[]) => {
+    requireUnlocked()
+    const dir = path.join(dragRoot(), randomUUID())
+    await downloadAll(id, remotePaths, dir)
+    const files = remotePaths.map((p) => path.join(dir, path.posix.basename(p)))
+    const icon = await app.getFileIcon(files[0]).catch(() => null)
+    e.sender.startDrag({ file: files[0], files, icon: icon && !icon.isEmpty() ? icon : fallbackDragIcon() })
+  })
+  ipcMain.handle('files:rename', (_e, id: string, from: string, to: string) => {
+    requireUnlocked()
+    return manager.withSftp(id, (sftp) => renameRemote(sftp, from, to))
+  })
+  ipcMain.handle('files:read', (e, id: string, p: string, maxBytes: number, token?: number) => {
+    requireUnlocked()
+    let last = 0
+    const progress = (done: number, total: number): void => {
+      const now = Date.now()
+      if (token === undefined || e.sender.isDestroyed() || (now - last < 50 && done < total)) return
+      last = now
+      e.sender.send('files:readProgress', token, done, total)
+    }
+    return manager.withSftp(id, (sftp) => readHead(sftp, p, maxBytes, progress))
+  })
+  ipcMain.handle('files:write', (_e, id: string, p: string, data: Uint8Array, expectMtime?: number) => {
+    requireUnlocked()
+    return manager.withSftp(id, (sftp) => writeRemote(sftp, p, data, expectMtime))
+  })
+  ipcMain.handle('files:upload', async (_e, id: string, remoteDir: string, localPaths?: string[]) => {
+    requireUnlocked()
+    let paths = localPaths
+    if (!paths) {
+      const res = await dialog.showOpenDialog(mainWindow!, {
+        title: `Upload into ${remoteDir}`,
+        properties: ['openFile', 'multiSelections']
+      })
+      if (res.canceled) return null
+      paths = res.filePaths
+    }
+    let files = 0
+    let bytes = 0
+    for (const p of paths) {
+      const t = await manager.withSftp(id, (sftp) => upload(sftp, p, sftpPath(remoteDir), () => {}))
+      files += t.files
+      bytes += t.bytes
+    }
+    return { files, bytes }
+  })
+
   ipcMain.handle('mocks:status', () => mockStatus())
   ipcMain.handle('mocks:start', async (_e, count: number, port: number, password: string) => {
     requireUnlocked()
     await stopMocks()
     const n = Math.min(30, Math.max(1, Math.round(count)))
-    const started = await startMocks({ count: n, basePort: port, password, spread: true, log: () => {} })
+    let started: Awaited<ReturnType<typeof startMocks>>
+    try {
+      started = await startMocks({ count: n, basePort: port, password, spread: true, log: () => {} })
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code
+      if (code === 'EACCES' || code === 'EADDRINUSE') throw new Error(`Port ${port} is in use by another program. Try another port.`)
+      throw err
+    }
     mocks = { ...started, password }
     return mockStatus()
   })
@@ -223,6 +327,10 @@ function registerIpc(): void {
     })
     return res.canceled ? null : res.filePaths[0]
   })
+  ipcMain.handle('app:openLocalPath', async (_e, p: string) => {
+    const error = await shell.openPath(p)
+    if (error) throw new Error(error)
+  })
   ipcMain.handle('app:pickLocalPath', async (_e, mode: 'file' | 'folder') => {
     const res = await dialog.showOpenDialog(mainWindow!, {
       title: mode === 'file' ? 'Select a file' : 'Select a folder',
@@ -263,5 +371,6 @@ if (!app.requestSingleInstanceLock()) {
   app.on('will-quit', () => {
     history.flush()
     void stopMocks()
+    fs.rmSync(path.join(app.getPath('temp'), 'jetson-manager-drag'), { recursive: true, force: true })
   })
 }

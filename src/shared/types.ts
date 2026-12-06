@@ -272,6 +272,8 @@ export interface AppConfig {
   verbose: boolean
   /** Shows developer tools in Settings, such as mock Jetsons. */
   developerMode: boolean
+  /** Shows the Programs, Checks and Actions pages and lets the device screen open checks and actions for editing. */
+  expertMode: boolean
   checks: Check[]
   actions: Action[]
   programs: Program[]
@@ -283,6 +285,32 @@ export interface AppConfig {
   hasDefaultPassword?: boolean
   devices: DeviceConfig[]
   buttons: CustomButton[]
+}
+
+/** One item of a device folder, for the file browser. `link`: a symbolic link; `kind` is what it points to. */
+export interface RemoteEntry {
+  name: string
+  kind: 'dir' | 'file' | 'other'
+  link?: boolean
+  size: number
+  /** Seconds since 1970. */
+  mtime: number
+}
+
+export interface RemoteListing {
+  /** Absolute path of the folder. */
+  path: string
+  entries: RemoteEntry[]
+}
+
+export interface RemoteFileHead {
+  /** The first bytes of the file (all of it unless `truncated`). */
+  data: Uint8Array
+  /** Full size in bytes. */
+  size: number
+  /** Seconds since 1970, to notice edits made elsewhere before saving. */
+  mtime: number
+  truncated: boolean
 }
 
 /** Fake Jetsons served by the app itself (developer mode), on 127.0.0.N. */
@@ -336,6 +364,31 @@ export interface JetsonApi {
   /** Measures a core check's current value on a device without judging it, to capture the expected value. */
   probeCheck(deviceId: string, check: CoreCheck): Promise<ProbeResult>
   forgetHostKey(deviceId: string): Promise<void>
+  /** Lists a device folder over SFTP (`~` and `~/x` = login home). */
+  listFiles(deviceId: string, dir: string): Promise<RemoteListing>
+  /** Asks for a folder on this PC and copies the device files or folders into it; null if cancelled. */
+  downloadFiles(deviceId: string, remotePaths: string[]): Promise<{ dir: string; files: number; bytes: number } | null>
+  /** Copies device files or folders to a temporary folder and starts dragging them (drop into Explorer). */
+  dragFiles(deviceId: string, remotePaths: string[]): Promise<void>
+  renameFile(deviceId: string, from: string, to: string): Promise<void>
+  /** Reads up to `maxBytes` of a device file, for previews; `onProgress` gets the bytes read so far. */
+  readRemoteFile(
+    deviceId: string,
+    path: string,
+    maxBytes: number,
+    onProgress?: (done: number, total: number) => void
+  ): Promise<RemoteFileHead>
+  /**
+   * Replaces a device file's content, keeping its permissions. With `expectMtime` it fails (message contains
+   * "changed on the device") if the file was modified since it was read.
+   */
+  writeRemoteFile(deviceId: string, path: string, data: Uint8Array, expectMtime?: number): Promise<{ size: number; mtime: number }>
+  /** Copies files or folders from this PC into a device folder; asks for files when `localPaths` is omitted. */
+  uploadFiles(deviceId: string, remoteDir: string, localPaths?: string[]): Promise<{ files: number; bytes: number } | null>
+  /** The path on this PC of a file dropped into the window. */
+  pathForFile(file: File): string
+  /** Opens a folder of this PC in Explorer. */
+  openLocalPath(path: string): Promise<void>
   openShell(deviceId: string, cols: number, rows: number): Promise<string>
   writeShell(sessionId: string, data: string): void
   resizeShell(sessionId: string, cols: number, rows: number): void

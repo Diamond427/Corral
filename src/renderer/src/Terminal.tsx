@@ -41,7 +41,30 @@ export default function Terminal({ deviceId, online, active, ref }: Props): Reac
       fontSize: 13,
       cursorBlink: true,
       scrollback: 10000,
-      theme: { background: '#0b0d10', foreground: '#d7dae0', selectionBackground: '#3a4252' }
+      lineHeight: 1.15,
+      theme: {
+        background: '#0a0c0f',
+        foreground: '#d8dce2',
+        cursor: '#76b900',
+        cursorAccent: '#0a0c0f',
+        selectionBackground: '#2b3a52',
+        black: '#1c2027',
+        red: '#f2736b',
+        green: '#8fcf3c',
+        yellow: '#e3b341',
+        blue: '#6cb6ff',
+        magenta: '#d2a8ff',
+        cyan: '#56d4dd',
+        white: '#c9d1d9',
+        brightBlack: '#5c6370',
+        brightRed: '#ff938a',
+        brightGreen: '#a6e07a',
+        brightYellow: '#f2cc60',
+        brightBlue: '#91cbff',
+        brightMagenta: '#e2c5ff',
+        brightCyan: '#7ee2ea',
+        brightWhite: '#f0f3f6'
+      }
     })
     const fit = new FitAddon()
     term.loadAddon(fit)
