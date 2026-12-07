@@ -1,7 +1,8 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { isMockHost, nameFromHost } from '../../shared/naming'
 import type { AppConfig, CustomButton, DeviceConfig, MockStatus } from '../../shared/types'
 import { api, errorText } from './api'
+import Modal from './Modal'
 import { Hint, VerboseContext } from './verbose'
 
 interface Props {
@@ -13,6 +14,7 @@ export default function Settings({ config, onSave }: Props): React.JSX.Element {
   const [draft, setDraft] = useState<AppConfig>(config)
   const [saving, setSaving] = useState(false)
   const [message, setMessage] = useState<{ kind: 'ok' | 'error'; text: string } | null>(null)
+  const [askMaster, setAskMaster] = useState(false)
   useEffect(() => setDraft(config), [config])
 
   const dirty = JSON.stringify(draft) !== JSON.stringify(config)
@@ -40,7 +42,7 @@ export default function Settings({ config, onSave }: Props): React.JSX.Element {
     const mocks = config.developerMode && !draft.developerMode ? draft.devices.filter(isMock).length : 0
     try {
       await onSave(draft)
-      setMessage({ kind: 'ok', text: mocks ? `Saved. Removed ${mocks} mock device(s).` : 'Saved.' })
+      setMessage({ kind: 'ok', text: mocks ? `Saved. ${mocks} mock device(s) hidden until developer mode is on.` : 'Saved.' })
     } catch (err) {
       setMessage({ kind: 'error', text: (err as Error).message })
     } finally {
@@ -95,17 +97,20 @@ export default function Settings({ config, onSave }: Props): React.JSX.Element {
             <label>Mode</label>
             <div className="row">
               <select
-                className="narrow"
                 value={draft.expertMode ? 'expert' : 'normal'}
-                onChange={(e) => setDraft((d) => ({ ...d, expertMode: e.target.value === 'expert' }))}
+                onChange={(e) => {
+                  const expertMode = e.target.value === 'expert'
+                  if (expertMode && !config.expertMode) setAskMaster(true)
+                  else setDraft((d) => ({ ...d, expertMode }))
+                }}
               >
                 <option value="normal">Normal</option>
                 <option value="expert">Expert</option>
               </select>
               <Hint>
                 <span className="muted small">
-                  expert mode shows the Programs, Checks and Actions pages and lets you open a device's checks and actions for
-                  editing from its screen; normal mode only runs them
+                  expert mode (asks for the master password) shows the Programs, Checks and Actions pages and lets you open
+                  a device's checks and actions for editing from its screen; normal mode only runs them
                 </span>
               </Hint>
             </div>
@@ -128,8 +133,8 @@ export default function Settings({ config, onSave }: Props): React.JSX.Element {
                 onChange={(e) => setDraft((d) => ({ ...d, developerMode: e.target.checked }))}
               />
               <Hint>
-                <span className="muted small">tools for trying the app without real Jetsons (mock Jetsons below); turning it off stops them and removes
-                  their devices (127.x.x.x)</span>
+                <span className="muted small">tools for trying the app without real devices (mock devices below); turning it off stops them and hides
+                  their devices (127.x.x.x) until it is on again</span>
               </Hint>
             </label>
           </div>
@@ -235,9 +240,18 @@ export default function Settings({ config, onSave }: Props): React.JSX.Element {
           </button>
         </section>
 
-        {config.developerMode && <MockJetsons config={config} dirty={dirty} onSave={onSave} />}
+        {config.developerMode && <MockDevices config={config} dirty={dirty} onSave={onSave} />}
 
         <ChangeMasterPassword />
+        {askMaster && (
+          <MasterPrompt
+            onClose={() => setAskMaster(false)}
+            onOk={() => {
+              setAskMaster(false)
+              setDraft((d) => ({ ...d, expertMode: true }))
+            }}
+          />
+        )}
       </div>
     </VerboseContext.Provider>
   )
@@ -245,8 +259,8 @@ export default function Settings({ config, onSave }: Props): React.JSX.Element {
 
 const isMock = (d: DeviceConfig): boolean => isMockHost(d.host)
 
-/** Developer mode: fake Jetsons served by this app on 127.0.0.N, and adding them as devices. */
-function MockJetsons({ config, dirty, onSave }: Props & { dirty: boolean }): React.JSX.Element {
+/** Developer mode: fake devices served by this app on 127.0.0.N, and adding them as devices. */
+function MockDevices({ config, dirty, onSave }: Props & { dirty: boolean }): React.JSX.Element {
   const [status, setStatus] = useState<MockStatus>({ running: false, hosts: [] })
   const [count, setCount] = useState(5)
   const [port, setPort] = useState(2201)
@@ -319,10 +333,10 @@ function MockJetsons({ config, dirty, onSave }: Props & { dirty: boolean }): Rea
   const last = status.hosts[status.hosts.length - 1]
   return (
     <section className="panel">
-      <h3>Mock Jetsons</h3>
+      <h3>Mock devices</h3>
       <Hint>
         <p className="muted small">
-          Fake Jetsons served by this app on <code>127.0.0.1</code>, <code>127.0.0.2</code>, … (device names 1, 2, …),
+          Fake devices served by this app on <code>127.0.0.1</code>, <code>127.0.0.2</code>, … (device names 1, 2, …),
           for trying programs, checks and actions without hardware. They accept any username with the password below
           (also for sudo), keep their files in <code>%TEMP%\mock-jetson-N</code>, answer check commands with made-up
           values (mock 2 has 9 instead of 12 <code>.bin</code> files, mock 3 has different checksums, paths containing{' '}
@@ -383,6 +397,68 @@ function MockJetsons({ config, dirty, onSave }: Props & { dirty: boolean }): Rea
         )}
       </div>
     </section>
+  )
+}
+
+/** Expert mode is turned on only with the master password. */
+function MasterPrompt(props: { onOk(): void; onClose(): void }): React.JSX.Element {
+  const [master, setMaster] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const input = useRef<HTMLInputElement>(null)
+  useEffect(() => input.current?.focus(), [])
+  const submit = async (): Promise<void> => {
+    if (!master || busy) return
+    setBusy(true)
+    try {
+      if (await api.verifyMaster(master)) return props.onOk()
+      setError('Wrong master password.')
+      input.current?.select()
+    } catch (err) {
+      setError(errorText(err))
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <Modal
+      className="compact"
+      title="Turn on expert mode"
+      onClose={props.onClose}
+      foot={
+        <>
+          {error && <span className="msg-error small dialog-error">{error}</span>}
+          <div className="spacer" />
+          <button onClick={props.onClose}>Cancel</button>
+          <button className="primary" disabled={!master || busy} onClick={() => void submit()}>
+            {busy ? 'Checking…' : 'Continue'}
+          </button>
+        </>
+      }
+    >
+      <form
+        className="form-grid wide"
+        onSubmit={(e) => {
+          e.preventDefault()
+          void submit()
+        }}
+      >
+        <label>Master password</label>
+        <input
+          ref={input}
+          type="password"
+          value={master}
+          onChange={(e) => {
+            setMaster(e.target.value)
+            setError('')
+          }}
+        />
+        <button type="submit" hidden />
+      </form>
+      <Hint>
+        <p className="muted small">Expert mode can change programs, checks and actions, so it asks for the master password.</p>
+      </Hint>
+    </Modal>
   )
 }
 

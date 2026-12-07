@@ -52,11 +52,16 @@ const DEFAULT_CONFIG: StoredConfig = {
  */
 function consistent(config: StoredConfig): StoredConfig {
   const actions = withoutDangling(config.actions, config.checks, config.functions)
+  const runnable = programActions({ actions, functions: config.functions })
+  const known = new Set(runnable.map((a) => a.id))
   return {
     ...config,
     devices: config.devices.map((d) => ({ ...d, name: nameFromHost(d.host) })),
+    checks: config.checks.map((c) =>
+      c.fixActionId && !known.has(c.fixActionId) ? { ...c, fixActionId: undefined } : c
+    ),
     actions,
-    programs: normalizePrograms(config.programs, config.checks, programActions({ actions, functions: config.functions }))
+    programs: normalizePrograms(config.programs, config.checks, runnable)
   }
 }
 

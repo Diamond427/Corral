@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useState } from 'react'
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { programOf } from '../../shared/checkTree'
+import { isMockHost } from '../../shared/naming'
 import type { ActionRun, AppConfig, DeviceChecks, DeviceStatus, VaultState } from '../../shared/types'
 import ActionsPage from './ActionsPage'
 import { api } from './api'
@@ -7,22 +8,29 @@ import ChecksPage from './ChecksPage'
 import Dashboard from './Dashboard'
 import DeviceDialog from './DeviceDialog'
 import DeviceView from './DeviceView'
-import { ActionsIcon, ChecksIcon, DashboardIcon, LockIcon, ProgramsIcon, SettingsIcon } from './icons'
+import { campaignSummary, selectedCampaign, useCampaigns, useSelectedCampaign } from './campaignState'
+import CampaignsPage from './CampaignsPage'
+import { ActionsIcon, CampaignsIcon, ChecksIcon, DashboardIcon, LockIcon, ProgramsIcon, SettingsIcon } from './icons'
 import LockScreen from './LockScreen'
 import ProgramsPage from './ProgramsPage'
 import Settings from './Settings'
 import TitleBar from './TitleBar'
 import { VerboseContext } from './verbose'
 
-type Page = 'dashboard' | 'programs' | 'checks' | 'actions' | 'settings'
+type Page = 'dashboard' | 'campaigns' | 'programs' | 'checks' | 'actions' | 'settings'
 
 /** Pages marked expert are shown in expert mode only. */
 const NAV: { page: Page; label: string; icon: React.ReactNode; expert?: boolean }[] = [
   { page: 'dashboard', label: 'Dashboard', icon: <DashboardIcon /> },
+  { page: 'campaigns', label: 'Campaigns', icon: <CampaignsIcon /> },
   { page: 'programs', label: 'Programs', icon: <ProgramsIcon />, expert: true },
   { page: 'checks', label: 'Checks', icon: <ChecksIcon />, expert: true },
   { page: 'actions', label: 'Actions', icon: <ActionsIcon />, expert: true }
 ]
+
+/** Mock devices (127.x.x.x) are hidden everywhere while developer mode is off. */
+const hiddenDevices = (config: AppConfig | null): AppConfig['devices'] =>
+  config && !config.developerMode ? config.devices.filter((d) => isMockHost(d.host)) : []
 
 export default function App(): React.JSX.Element {
   const [vault, setVault] = useState<VaultState | null>(null)
@@ -38,6 +46,8 @@ export default function App(): React.JSX.Element {
   const [activeTab, setActiveTab] = useState<string | null>(null)
   /** null: closed; '': adding a new device; otherwise the id of the device being edited. */
   const [dialog, setDialog] = useState<string | null>(null)
+  const [campaigns, setCampaigns] = useCampaigns(!!vault?.unlocked)
+  const [campaignId, selectCampaign] = useSelectedCampaign()
 
   const refreshVault = useCallback(() => void api.vaultState().then(setVault), [])
 
@@ -51,7 +61,9 @@ export default function App(): React.JSX.Element {
     const offStatus = api.onStatus((s) => setStatuses((prev) => ({ ...prev, [s.id]: s })))
     const offChecks = api.onCheckResults((c) => setCheckResults((prev) => ({ ...prev, [c.deviceId]: c })))
     void api.getActionRuns().then((list) => setActionRuns(Object.fromEntries(list.map((r) => [r.deviceId, r]))))
-    const offActions = api.onActionRun((r) => setActionRuns((prev) => ({ ...prev, [r.deviceId]: r })))
+    const offActions = api.onActionRun((r) => {
+      if (!r.test) setActionRuns((prev) => ({ ...prev, [r.deviceId]: r }))
+    })
     return () => {
       offStatus()
       offChecks()
@@ -59,14 +71,23 @@ export default function App(): React.JSX.Element {
     }
   }, [vault?.unlocked])
 
+  const fullConfig = useRef(config)
+  fullConfig.current = config
+  // Pages get `view`, without hidden mock devices; a save puts those back, since no page could have removed them.
   const save = useCallback(async (next: AppConfig) => {
-    const saved = await api.saveConfig(next)
+    const hidden = hiddenDevices(fullConfig.current).filter((h) => !next.devices.some((d) => d.id === h.id))
+    const saved = await api.saveConfig({ ...next, devices: [...next.devices, ...hidden] })
     setConfig(saved)
     const ids = new Set(saved.devices.map((d) => d.id))
     setStatuses((prev) => Object.fromEntries(Object.entries(prev).filter(([id]) => ids.has(id))))
   }, [])
+  const view = useMemo(() => {
+    if (!config) return null
+    const hidden = new Set(hiddenDevices(config).map((d) => d.id))
+    return hidden.size ? { ...config, devices: config.devices.filter((d) => !hidden.has(d.id)) } : config
+  }, [config])
 
-  const deviceIds = config?.devices.map((d) => d.id).join(',')
+  const deviceIds = view?.devices.map((d) => d.id).join(',')
   useEffect(() => {
     if (deviceIds === undefined) return
     const ids = new Set(deviceIds.split(','))
@@ -136,7 +157,7 @@ export default function App(): React.JSX.Element {
     refreshVault()
   }
 
-  if (!vault || !vault.unlocked || !config) {
+  if (!vault || !vault.unlocked || !view) {
     return (
       <div className="app">
         <TitleBar />
@@ -149,25 +170,26 @@ export default function App(): React.JSX.Element {
     )
   }
 
-  const openDevices = tabs.map((id) => config.devices.find((d) => d.id === id)).filter((d) => !!d)
-  const online = config.devices.filter((d) => statuses[d.id]?.state === 'online').length
-  const nav = NAV.filter((n) => config.expertMode || !n.expert)
+  const openDevices = tabs.map((id) => view.devices.find((d) => d.id === id)).filter((d) => !!d)
+  const online = view.devices.filter((d) => statuses[d.id]?.state === 'online').length
+  const nav = NAV.filter((n) => view.expertMode || !n.expert)
   const shown: Page = page === 'settings' || nav.some((n) => n.page === page) ? page : 'dashboard'
+  const currentCampaign = campaigns && selectedCampaign(campaigns, campaignId)
 
   return (
-    <VerboseContext.Provider value={config.verbose}>
+    <VerboseContext.Provider value={view.verbose}>
       <div className="app">
         <TitleBar
           tabs={openDevices.map((d) => ({
             id: d.id,
             name: d.name,
             host: d.host,
-            program: programOf(config, d)?.name,
+            program: programOf(view, d)?.name,
             state: statuses[d.id]?.state ?? 'offline'
           }))}
           activeTab={activeTab}
           online={online}
-          offline={config.devices.length - online}
+          offline={view.devices.length - online}
           onHome={() => setActiveTab(null)}
           onSelect={setActiveTab}
           onClose={closeTab}
@@ -176,10 +198,38 @@ export default function App(): React.JSX.Element {
           <aside className="sidebar">
             <nav>
               {nav.map((n) => (
-                <button key={n.page} className={shown === n.page ? 'active' : ''} title={n.label} onClick={() => showPage(n.page)}>
-                  {n.icon}
-                  <span>{n.label}</span>
-                </button>
+                <Fragment key={n.page}>
+                  <button className={shown === n.page ? 'active' : ''} title={n.label} onClick={() => showPage(n.page)}>
+                    {n.icon}
+                    <span>{n.label}</span>
+                  </button>
+                  {n.page === 'campaigns' && campaigns && campaigns.length > 0 && (
+                    <div className="nav-children">
+                      {campaigns.map((c) => {
+                        const summary = campaignSummary(c, view)
+                        const active = shown === 'campaigns' && c.id === currentCampaign?.id
+                        return (
+                          <button
+                            key={c.id}
+                            className={`nav-child ${active ? 'active' : ''}`}
+                            title={`${c.name}\n${summary.text}`}
+                            onClick={() => {
+                              selectCampaign(c.id)
+                              showPage('campaigns')
+                            }}
+                          >
+                            <span className="nav-child-name">{c.name}</span>
+                            {summary.running ? (
+                              <span className="dot connecting" />
+                            ) : (
+                              summary.failed > 0 && <span className="dot offline" />
+                            )}
+                          </button>
+                        )
+                      })}
+                    </div>
+                  )}
+                </Fragment>
               ))}
             </nav>
             <nav>
@@ -194,13 +244,23 @@ export default function App(): React.JSX.Element {
             </nav>
           </aside>
           <main>
-            {shown === 'settings' && <Settings config={config} onSave={save} />}
-            {shown === 'programs' && <ProgramsPage config={config} onSave={save} onChecks={() => showPage('checks')} />}
-            {shown === 'checks' && <ChecksPage config={config} statuses={statuses} onSave={save} />}
-            {shown === 'actions' && <ActionsPage config={config} statuses={statuses} onSave={save} />}
+            {shown === 'settings' && <Settings config={view} onSave={save} />}
+            {shown === 'campaigns' && (
+              <CampaignsPage
+                config={view}
+                statuses={statuses}
+                campaigns={campaigns}
+                setCampaigns={setCampaigns}
+                selectedId={campaignId}
+                onSelect={selectCampaign}
+              />
+            )}
+            {shown === 'programs' && <ProgramsPage config={view} onSave={save} onChecks={() => showPage('checks')} />}
+            {shown === 'checks' && <ChecksPage config={view} statuses={statuses} onSave={save} />}
+            {shown === 'actions' && <ActionsPage config={view} statuses={statuses} onSave={save} />}
             {shown === 'dashboard' && (
               <Dashboard
-                config={config}
+                config={view}
                 statuses={statuses}
                 checkResults={checkResults}
                 onOpen={openTab}
@@ -217,10 +277,10 @@ export default function App(): React.JSX.Element {
               <DeviceView
                 key={device.id}
                 active={device.id === activeTab}
-                device={{ ...device, username: device.username || config.defaultUsername }}
+                device={{ ...device, username: device.username || view.defaultUsername }}
                 status={statuses[device.id]}
-                buttons={config.buttons}
-                config={config}
+                buttons={view.buttons}
+                config={view}
                 statuses={statuses}
                 onSave={save}
                 checkResults={checkResults[device.id]}
@@ -232,8 +292,8 @@ export default function App(): React.JSX.Element {
         {dialog !== null && (
           <DeviceDialog
             key={dialog}
-            config={config}
-            device={config.devices.find((d) => d.id === dialog)}
+            config={view}
+            device={view.devices.find((d) => d.id === dialog)}
             onSave={save}
             onClose={() => setDialog(null)}
             onRemoved={() => showPage('dashboard')}

@@ -46,7 +46,7 @@ interface RunOptions {
   timeout?: number
 }
 interface ExecResult { code: number; stdout: string; stderr: string }
-/** The Jetson this runs on. */
+/** The device this runs on. */
 declare const device: {
   readonly id: string
   readonly name: string
@@ -73,14 +73,14 @@ declare function quote(text: string): string
 declare const args: Readonly<Record<string, string>>
 declare const console: { log(...v: unknown[]): void; info(...v: unknown[]): void; warn(...v: unknown[]): void; error(...v: unknown[]): void; debug(...v: unknown[]): void }
 `
-js.addExtraLib(GLOBALS, 'file:///jetson-manager/globals.d.ts')
+js.addExtraLib(GLOBALS, 'file:///corral/globals.d.ts')
 
 let paramsLib: monaco.IDisposable | undefined
 /** Declares the custom action's parameters for completion. */
 export function setJsParams(names: string[]): void {
   paramsLib?.dispose()
   const decl = names.map((n) => `/** Parameter (text). */\ndeclare const ${n}: string`).join('\n')
-  paramsLib = js.addExtraLib(decl, 'file:///jetson-manager/params.d.ts')
+  paramsLib = js.addExtraLib(decl, 'file:///corral/params.d.ts')
 }
 
 export { monaco }

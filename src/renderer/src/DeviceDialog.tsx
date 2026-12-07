@@ -98,7 +98,7 @@ export default function DeviceDialog(props: Props): React.JSX.Element {
   return (
     <Modal
       className="device-dialog"
-      title={device ? `Edit ${device.host}` : 'Add a Jetson'}
+      title={device ? `Edit ${device.host}` : 'Add a device'}
       onClose={onClose}
       onSave={() => void save(true)}
       foot={

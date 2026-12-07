@@ -299,7 +299,7 @@ const REFERENCE: [string, string][] = [
   ['await device.readFile(path, { sudo })', 'The text of a file on the device.'],
   ['await device.writeFile(path, text, { sudo })', 'Writes text to a file on the device (up to 64 KiB).'],
   ['await device.exists(path, { sudo })', 'true if the file or folder exists.'],
-  ['device.name, device.host, device.user', 'Which Jetson it is running on.'],
+  ['device.name, device.host, device.user', 'Which device it is running on.'],
   ['quote(text)', "Puts text in single quotes for a shell command: 'device.run(\"ls \" + quote(dir))'."],
   ['log(...values)', 'Adds a line to the output (also console.log).'],
   ['await sleep(ms)', 'Waits.'],
@@ -322,7 +322,7 @@ function ReferenceDialog({ onClose, check }: { onClose(): void; check?: boolean 
       }
     >
       <p className="muted small">
-        It runs on this PC and works with the Jetson through <code>device</code> (Ctrl+Space in the editor lists what it
+        It runs on this PC and works with the device through <code>device</code> (Ctrl+Space in the editor lists what it
         can do).
         {!check && (
           <>

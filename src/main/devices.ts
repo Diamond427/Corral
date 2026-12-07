@@ -185,7 +185,7 @@ class DeviceConnection {
       })
       client.on('error', (err: Error & { level?: string }) => {
         const message = hostKeyRejected
-          ? 'Host key changed. If this Jetson was reflashed, use "Forget host key".'
+          ? 'Host key changed. If this device was reinstalled or reflashed, use "Forget host key".'
           : err.level === 'client-authentication'
             ? 'Authentication failed'
             : err.message

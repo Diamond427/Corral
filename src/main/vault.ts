@@ -118,6 +118,21 @@ export async function unlockVault(master: string): Promise<boolean> {
   return true
 }
 
+/** True if `master` opens the vault file; the unlocked state is left as it is. */
+export async function verifyMaster(master: string): Promise<boolean> {
+  const file = readFile()
+  if (!file) return false
+  const k = await deriveKey(master, Buffer.from(file.salt, 'base64'), { ...KDF, N: file.N, r: file.r, p: file.p })
+  try {
+    decrypt(k, file.secrets)
+    return true
+  } catch {
+    return false
+  } finally {
+    k.fill(0)
+  }
+}
+
 export function lockVault(): void {
   key?.fill(0)
   key = null

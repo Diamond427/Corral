@@ -26,7 +26,7 @@ export default function ProgramsPage({ config, onSave, onChecks }: Props): React
 
       <Hint>
         <p className="muted small">
-          A program is what you install on a Jetson. Pick each device's program when you add it on the dashboard (or with
+          A program is what you install on a device. Pick each device's program when you add it on the dashboard (or with
           Edit device… in its right-click menu). A device's screen offers its program's checks and actions. Double-click a
           program to edit it. Checks and actions are defined on the{' '}
           <button className="link" onClick={onChecks}>

@@ -273,6 +273,10 @@ export class CheckRunner {
     return check.type === 'fileSize' ? capturedSize(check, m.actual!) : { actual: m.actual }
   }
 
+  test(deviceId: string, check: CoreCheck): Promise<CheckResult> {
+    return runCore(this.runner, deviceId, check)
+  }
+
   private publishIdle(device: DeviceConfig): void {
     const ids = new Set(deviceCores(this.source, device).map((c) => c.id))
     const current = this.results.get(device.id)

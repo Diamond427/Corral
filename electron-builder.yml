@@ -1,5 +1,5 @@
-appId: com.jetsonmanager.app
-productName: Jetson Manager
+appId: com.corral.app
+productName: Corral
 directories:
   output: release
 files:

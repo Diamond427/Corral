@@ -1,4 +1,4 @@
-/** Mock Jetsons (developer mode) run on 127.0.0.N; a device on 127.x.x.x counts as one of them. */
+/** Mock devices (developer mode) run on 127.0.0.N; a device on 127.x.x.x counts as one of them. */
 export const isMockHost = (host: string): boolean => /^127\./.test(host.trim())
 
 /** "192.168.1.101" → "101". Hostnames are used as they are. */

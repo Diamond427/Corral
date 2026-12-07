@@ -75,7 +75,7 @@ export default function Dashboard(props: Props): React.JSX.Element {
   if (config.devices.length === 0) {
     return (
       <div className="empty">
-        <h2>No Jetsons yet</h2>
+        <h2>No devices yet</h2>
         <Hint>
           <p>Press the + button to add your first device.</p>
         </Hint>

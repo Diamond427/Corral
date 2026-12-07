@@ -1,7 +1,8 @@
-# Jetson Manager — project handoff
+# Corral — project handoff
 
-Windows desktop app (Electron) for managing up to 30 NVIDIA Jetson devices over SSH. The owner sells Jetsons that
-each run one **program** (their product software). A device's program decides which **checks** (verify files on the
+**Corral** is a Windows desktop app (Electron) for managing a fleet of Ubuntu machines (up to ~30, e.g. NVIDIA
+Jetsons) over SSH. It was called "Jetson Manager" until Dec 2026; the repo folder still has that name. The UI says
+"device", never "Jetson". The owner sells devices that each run one **program** (their product software). A device's program decides which **checks** (verify files on the
 device) and **actions** (deploy/maintenance scripts) are offered for it. **Custom actions** are the owner's own
 JavaScript for anything the built-in types can't do: a program button, a step of an action, or a check. In code and
 data they are called *functions* (`JsFunction`, `functions` in the checks file); the UI always says "custom action".
@@ -13,8 +14,9 @@ This file is the context for any AI agent or developer continuing the work. Keep
 - Requests come as short bullet lists of UI/behaviour changes. Implement them fully, then test end to end (see
   Testing) and report with screenshots.
 - **Never push.** Commit only when asked, with a concise message, excluding unrelated files.
-- **Never overwrite or delete the owner's data:** `jetson-checks.json` in the project root and
-  `%APPDATA%\jetson-manager\*`. Back up and hash them before any test; verify hashes after.
+- **Never overwrite or delete the owner's data:** `corral-catalog.json` in the project root and `%APPDATA%\corral\*`,
+  and the pre-rename originals `jetson-checks.json` and `%APPDATA%\jetson-manager\*` (kept as a fallback). Back up
+  and hash them before any test; verify hashes after.
 - UI preferences established so far:
   - Lists of items (programs, checks, actions) are read-only rows; **double-click opens an edit dialog**; a
     floating **+ button (FAB)** bottom-right opens the add dialog. No page-level Save/Revert bars; each dialog saves itself.
@@ -25,6 +27,11 @@ This file is the context for any AI agent or developer continuing the work. Keep
     becomes the edit dialog of what it saved). The Save button itself still saves and closes.
   - **Expert / normal mode** (Settings → Mode): Programs, Checks and Actions pages exist only in expert mode;
     normal mode just uses them. Expert mode also lets the device screen open its checks and actions for editing.
+    Turning expert mode on asks for the master password (`MasterPrompt` → `verifyMaster`); `config:save` refuses
+    the switch unless a right password was given since (one switch per password, reset on Lock).
+  - **Mock devices (127.x.x.x) are hidden everywhere while developer mode is off** (not deleted): App passes pages
+    a `view` config without them, and its `save` adds them back.
+  - Right-click in the terminal copies the selection (and clears it); Ctrl+Shift+C / V copy and paste.
   - Text is **not selectable** (`body { user-select: none }`) except inputs, textareas, code editors, the
     terminal and command output (`pre.output`, or add class `selectable`).
   - Code is edited in **Monaco** (the VS Code editor, `CodeEditor.tsx`): bash for Run command steps, JavaScript with
@@ -44,11 +51,11 @@ This file is the context for any AI agent or developer continuing the work. Keep
     dot top-right for connection status, and a right-click menu (Edit / Remove). No IP on the card. The program /
     group filters are remembered (`jm.dashboardProgram`, `jm.dashboardGroup`; a deleted one falls back to "All").
  - Device tabs are the first level of the window (Termius-style): the title bar holds a pinned **home tab** (app
- icon + "Jetson Manager"), then one tab per open device (status dot, name, program, ×; middle-click closes),
+ icon + "Corral"), then one tab per open device (status dot, name, program, ×; middle-click closes),
  then the online / not-online counts. Clicking a card opens its tab; Ctrl+Tab / Ctrl+Shift+Tab cycle through
  home and the devices. Several terminals stay open at once.
- - The menu lives in a left **sidebar shown only on the home tab**: Dashboard, Programs, Checks, Actions (expert
- mode only) at the top; Settings and Lock at the bottom. Device tabs get the full window width. The home tab
+ - The menu lives in a left **sidebar shown only on the home tab**: Dashboard, then Programs, Checks, Actions
+ (expert mode only) and Campaigns (with each campaign as an indented child) at the top; Settings and Lock at the bottom. Device tabs get the full window width. The home tab
  remembers its page (a hidden one falls back to Dashboard).
   - Device name is always the last byte of its IP address (`src/shared/naming.ts`).
   - Online/offline = a plain TCP connect to port 22. Never SSH-authenticate just to check status.
@@ -64,9 +71,9 @@ This file is the context for any AI agent or developer continuing the work. Keep
 - `npx electron scripts/make-icon.cjs` — regenerates the app icon (`build/icon.ico` 16–256 px, `icon.png`,
  `icon.svg`; green chip with a terminal prompt, a simplified variant ≤ 32 px). electron-builder uses
  `build/icon.ico`; dev runs set it on the window. Keep `AppIcon` in `icons.tsx` in step if the design changes.
-- `npm run dist` — builds `release/Jetson Manager-0.1.0-setup.exe` and `...-portable.exe`. If electron-builder
+- `npm run dist` — builds `release/Corral-0.1.0-setup.exe` and `...-portable.exe`. If electron-builder
   stalls after writing the setup exe, kill it and run `npx electron-builder --win`.
-- `node scripts/mock-jetsons.cjs [count=5] [basePort=2201] [password=nvidia] [spread]` — fake Jetsons on 127.0.0.1 for
+- `node scripts/mock-jetsons.cjs [count=5] [basePort=2201] [password=nvidia] [spread]` — fake devices (they pretend to be Jetsons running Ubuntu) on 127.0.0.1 for
   testing without hardware (see Testing). With `spread`, mock N listens on `127.0.0.N:basePort` so each has its own
   device name (use this when testing many devices). The same code runs inside the app in developer mode (Settings),
   so it must stay bundleable: export `startMocks`, keep the CLI under `require.main === module`, and keep
@@ -77,12 +84,12 @@ This file is the context for any AI agent or developer continuing the work. Keep
 
 ## Architecture
 
-Context isolation on. Renderer talks to main only through `window.api` (type `JetsonApi` in `src/shared/types.ts`),
+Context isolation on. Renderer talks to main only through `window.api` (type `AppApi` in `src/shared/types.ts`),
 implemented in `src/preload/index.ts` with `ipcRenderer.invoke` / event subscriptions, handled by `ipcMain.handle`
 in `src/main/index.ts`.
 
 ### `src/shared/` (used by main and renderer)
-- `types.ts` — all data types and the `JetsonApi` interface.
+- `types.ts` — all data types and the `AppApi` interface.
 - `checkTree.ts` — check helpers: `leaves`/`uniqueLeaves` (flatten a check to its core checks), `deviceCores`,
   `verdictOf`, `reaches` (loop detection), `usersOf` (who references a check), `withoutCheck`, labels/formatting
   (`coreLabel`, `formatBytes`, `SIZE_UNITS`), and normalization/migration of stored data (`normalizeChecks`,
@@ -105,9 +112,13 @@ in `src/main/index.ts`.
 - `index.ts` — window, IPC handlers, lock/unlock, wiring of `DeviceManager` and `ActionRunner`.
 - `vault.ts` — master-password vault: scrypt + AES-256-GCM. Stores device/default passwords. Portable between PCs
   (no DPAPI); the master password is the only key.
-- `config.ts` — load/save. Device list and settings go to `%APPDATA%\jetson-manager\config.json`; checks, actions and
-  programs go to `jetson-checks.json` (see Data files). `consistent()` drops dangling references.
-- `paths.ts` — where `jetson-checks.json` lives: next to the exe (portable: `PORTABLE_EXECUTABLE_DIR`), project root in dev.
+- `config.ts` — load/save. Device list and settings go to `%APPDATA%\corral\config.json`; checks, actions and
+  programs go to `corral-catalog.json` (see Data files). `consistent()` drops dangling references.
+- `paths.ts` — `APP_NAME`; `useDataDir()` (called before the single-instance lock) sets userData to
+  `%APPDATA%\corral`, first copying the `*.json` files and `Local Storage` of the old `%APPDATA%\jetson-manager`
+  through `corral.copying` (old folder untouched). `checksFilePath()`: `corral-catalog.json` next to the exe
+  (portable: `PORTABLE_EXECUTABLE_DIR`), project root in dev; a `jetson-checks.json` there is copied to it once
+  when it's missing.
 - `devices.ts` — `DeviceManager`: TCP status polling of port 22; lazy SSH connections closed after 60 s idle;
   `exec(deviceId, cmd, sudo, timeoutMs)`; interactive shell for the terminal; `withSftp(deviceId, fn)`.
 - `history.ts` — `History`: last 10 runs per check and per action plus the latest run per device, saved to
@@ -115,11 +126,12 @@ in `src/main/index.ts`.
   device (every check whose core checks were all measured, so checks inside groups get entries too), and by
   `ActionRunner` when an action ends (pass / fail with "Step N, label: message" / stopped) and for check steps
   (`via` = action name). Actions called inside another action are not recorded separately. Removed checks/actions
-  are pruned; removed devices lose their per-Jetson row but stay in recent runs under their old name.
+  are pruned; removed devices lose their per-device row but stay in recent runs under their old name.
 - `knownHosts.ts` — host key pinning (`known_hosts.json`); UI offers "Forget host key" on mismatch.
 - `shell.ts` — `shellQuote`, `quotePath` (handles `~`).
 - `checks.ts` — builds the shell command for each core check, parses output, judges pass/fail. `runCore(runner,
-  deviceId, check)` (runner = `{exec, functions}`) is reused by actions; function checks go to `FunctionRunner`.
+ deviceId, check)` (runner = `{exec, functions}`) is reused by actions; function checks go to `FunctionRunner`.
+ `CheckRunner.test` (IPC `checks:test`) runs one unsaved core check without recording it.
 - `functions.ts` — `FunctionRunner`: runs a function in a `worker_threads` Worker (`eval: true`, 256 MB heap)
   so an endless loop can be killed. The code becomes the body of an AsyncFunction whose arguments are the
   parameters plus the globals `args, device, log, sleep, quote, console`. `device.run/exec/readFile/writeFile/
@@ -141,7 +153,25 @@ in `src/main/index.ts`.
   which is ended at once (run state `stopped`). Function step args get `fillParams`; the step's message is the
   returned value (else "Done in Xs") and its output is the function's log. Emits `ActionRun` updates
   (`actions:update`). Root uploads/downloads go through `/tmp/jm-upload-*` / `/tmp/jm-download-*` with `cp -a`
-  (and `chown -R "$SUDO_USER"` for downloads), cleaned up afterwards.
+  (and `chown -R "$SUDO_USER"` for downloads), cleaned up afterwards. `test(deviceId, draft, params)` (IPC
+ `actions:test`) runs an unsaved action from its dialog: same path, but the run has `test: true`, isn't the
+ device's latest run (App ignores it) and records nothing in history (nor its check steps). It still takes the
+ device's one-run slot. `run()` returns the run id; `finished(runId)` resolves with the final `ActionRun`.
+- `campaigns.ts` — `CampaignRunner`: the campaigns (`Campaign { id, name, tables }`, `CampaignTable { id, name,
+ deviceIds, columns, cells, values }`; a column is a check, an action / custom action with fixed parameter values,
+ or a text column (`kind: 'input'`, `name`) whose typed values are in `values`; `cells` and `values` keyed by
+ `cellKey(deviceId, columnId)`) saved to `campaigns.json` (version 2; debounced 500 ms, flushed on quit; a bad file
+ is renamed `.bad-*`; cells left queued/running by a crash load as stopped "Interrupted"; a version 1 campaign
+ loads as one table "Table 1"). `run({campaignId, tableId, cells})` queues cells per device (text columns are
+ skipped): devices run in parallel, each device's cells one at a time in order; a failing cell skips the rest of
+ that device's cells in the same request. An offline device gives "Device not connected". Check cells run the
+ check's core checks through `runCore` and are recorded in history with `via` "campaign <name>"; action cells go
+ through `ActionRunner.run` + `finished` (so they show on the device screen and in history, and wait if the
+ device is busy). `fix(target, params)` runs a check cell's `fixActionId` action, then the check again ("Fixed by
+ X" / "Still failing after X: …" / "X: Step N…"). `stop(campaignId, tableId)` restores queued cells to their
+ previous result and stops running actions; `stopAll` on Lock. `save` takes names, tables, rows, columns and
+ values from the renderer and keeps its own cells for rows/columns that still exist; rows/columns whose device /
+ check / action was deleted stay stored but are hidden. IPC `campaigns:*`, updates on `campaigns:update`.
 
 ### `src/renderer/src/`
 - `App.tsx` — `TitleBar` + the home tab (`.home`: sidebar `NAV` + the current `page`) + `.devices`; `tabs` = open
@@ -155,8 +185,10 @@ in `src/main/index.ts`.
   ▸ Advanced: port, username, group, auth, password/key), on the shared `Modal` (its form is `#device-form`).
 - `DeviceView.tsx` — device screen: file browser (left, shown by default), terminal (`Terminal.tsx`, xterm) in the
  middle, side panel (right, hidden by default) with Checks (Run checks, `CheckList.tsx`), Actions (the program's
- action buttons + live run panel with step states, output, Stop), Commands (custom buttons from Settings +
- ad-hoc command), Output log. Two toggles at the right of the device header show/hide the side bars; the choice
+ actions as one-line rows `.run-list` / `.run-item`: green play icon, name with "…", muted detail "N steps" /
+ "Custom action" / "Running…"; + live run panel `RunView.tsx` with step states, output, Stop), Commands (custom
+ buttons from Settings in the same rows, detail background / as root / terminal, amber icon when they ask
+ first; + ad-hoc command), Output log. Two toggles at the right of the device header show/hide the side bars; the choice
  is shared by all tabs and remembered (`jm.deviceFiles`, `jm.devicePanel` in localStorage). Both stay mounted
  (`hidden`), so the browser keeps its folder. While the panel is hidden its toggle shows a yellow dot during a
  running action/check and a red one after a failure. A `Splitter` between each side bar and the terminal resizes
@@ -164,7 +196,7 @@ in `src/main/index.ts`.
  CSS variables `--files-w` / `--side-w` on `.device-body`, remembered for all tabs (`jm.filesWidth`,
  `jm.panelWidth`, synced with the `jm-flag` event); the terminal refits through its ResizeObserver. In expert
  mode `CheckList` rows get an edit button and open on double-click (a group's own parts open the group, a
- referenced check opens itself) and each action button gets a joined pencil button; both open `InspectDialog`,
+ referenced check opens itself) and each action row gets a pencil button shown on hover; both open `InspectDialog`,
  which shows the exported `CheckDialog` / `ActionDialog` / `CustomActionDialog` and saves through App's `save`.
 - `FileBrowser.tsx` — SFTP browser (IPC `files:list` → `listDir` in `transfer.ts`: realpath, folders first,
  links show their target's kind). Up / Home / Refresh / Upload / Download (the selected items) buttons, editable path, show-hidden toggle
@@ -179,7 +211,7 @@ in `src/main/index.ts`.
  in terminal (types `cd '<path>'`), Rename (F2; inline box, base name preselected, `files:rename`), Upload files
  here… (`files:upload`), Copy path(s). Files dropped from Explorer upload into the shown folder
  (`webUtils.getPathForFile` in the preload). Dragging rows out to Explorer (`files:drag`, max 200 MB) first
- downloads them into `%TEMP%\jetson-manager-drag\<uuid>`, then calls `webContents.startDrag` (so the mouse must
+ downloads them into `%TEMP%\corral-drag\<uuid>`, then calls `webContents.startDrag` (so the mouse must
  stay down until the download is done; the status line says so); those folders are removed after an hour (at
  the next drag) and on quit. No delete on purpose.
 - `FilePreview.tsx` — file viewer dialog (`files:read` → `readHead`): text/code in Monaco (language by
@@ -196,17 +228,40 @@ in `src/main/index.ts`.
  along the dialog's top edge (`Modal` prop `progress`, 0–1); `readRemoteFile(..., onProgress)` gets
  `files:readProgress` events (per-call token, throttled to 50 ms) from `readHead`'s progress callback. Footer: path (or the save error), Download…, Close, Save (editable text). `Terminal` skips fitting while its
   tab is hidden (zero size would shrink the remote shell) and refocuses when the tab becomes active.
+- `CampaignsPage.tsx` — both modes. The campaigns are listed in the main sidebar under "Campaigns"
+ (`.nav-children`, always shown, hidden in the icon-only sidebar below 960 px, where the page header gets a
+ "Switch…" menu instead): name with "…", a yellow dot while running, a red one after a failure, "N tables ·
+ passed/total · K failed" as tooltip. App owns the list and the selection (`campaignState.ts`: `useCampaigns`,
+ `useSelectedCampaign` remembered in `jm.campaign`, `campaignSummary`, `visible`; kept out of the page file so
+ it hot-reloads). FAB = new campaign (`NameDialog`, names unique ignoring case; starts with "Table 1"). The page:
+ campaign name, + Table, Rename, Delete, then one panel per table (`TableView`: name (double-click renames), Rename, Remove table; toolbar Run all, Stop (while
+ busy), Clear results, "N of M passed · K failed"). The table (`.campaign-scroll`, sticky header row and device
+ column): a row per device (status dot, name, program, ▶ run row, × remove) and a column per check / action
+ (name, ▶ run column, × remove, kind badge, parameter values) or text column (badge "Text", double-click the name
+ to rename; cells are inputs saved on blur / Enter, Escape reverts). "+ Device" menu: All / Online / Devices with
+ <program> / Group <g> / each device; "+ Column" menu: Text column…, checks, then actions (one already in the
+ table is disabled, except actions that ask for values: those open `RunParamsDialog` "Add column" and can appear
+ several times with different values). Click a cell to run it; actions marked "Ask first" confirm before running.
+ A failed check cell whose check has a fix action gets a **Fix** button (asks first, or `RunParamsDialog` "Run
+ fix" for parameters). Menus are `position: fixed` (`MenuButton`) so the scroll box doesn't clip them; they close
+ on scroll / resize.
 - `ProgramsPage.tsx` — program list + dialog (name, devices using it, ordered checks list, ordered actions list).
 - `ChecksPage.tsx` — check list + `CheckDialog` (type: Checksum / File count / File size / Custom check /
   Custom action / Group of checks; "capture expected value" from an online device; a custom action check fills
-  its name from the custom action when empty). A custom check gets General (name, type, parameters) / Code /
-  Test / History tabs; as a group part it gets parameters, a 180 px editor and its own Test row (`ScriptFields`).
+ its name from the custom action when empty). A custom check gets General (name, type, parameters) / Code /
+ Test / History tabs; as a group part it gets parameters, a 180 px editor and its own Test row (`ScriptFields`).
+ Every other check gets Edit / Test / History: the Test tab (`CheckTest` in `TestPanels.tsx`) runs the unsaved
+ check's core checks one by one on an online device (`testCheck`, Stop after the current one) and shows them as a
+ tree (`CheckTree` from `CheckList.tsx`) with "Found: <value>" under each; an invalid draft shows the problem and
+ disables Run.
   `JsCodeFrame` and `TryIt` (with `strict`) come from `CustomActionDialog.tsx`.
 - `ActionsPage.tsx` — list of actions then custom actions (badge "Custom action"); the FAB opens a new
   `ActionDialog` with a **Type** select (Steps / Custom action) that swaps to `CustomActionDialog` keeping the
   name. `ActionDialog`: name, type (new only), "Ask first", parameters, ordered steps; add step menu: Upload, Run
-  command (Monaco bash editor), Download, Custom action ▸, Existing check ▸, Existing action ▸. Names are unique
-  across actions and custom actions (`nameTaken`).
+ command (Monaco bash editor), Download, Custom action ▸, Existing check ▸, Existing action ▸. Names are unique
+ across actions and custom actions (`nameTaken`). Tabs Edit / Test / History (panels stay mounted); the Test tab
+ (`ActionTest` in `TestPanels.tsx`) asks for the parameters inline (no "Ask first" confirm), runs the draft with
+ `testAction` and follows it live in a `RunView` (Stop there); closing the dialog stops a running test.
 - `CustomActionDialog.tsx` — tabs in the header (`DialogTabs` with a custom list), so nothing scrolls:
   **General** (name, type (new only), description, time limit (button / step default; a check always allows
   120 s), parameters (`ParamsEditor`)); **Code** (Monaco JavaScript editor filling the tab, framed as
@@ -229,15 +284,15 @@ in `src/main/index.ts`.
 - `Settings.tsx` — default username/password, poll interval, **mode** (normal / expert, `AppConfig.expertMode`;
   a new install starts in normal mode, a config.json saved before the setting existed loads as expert), verbose
   mode, **developer mode**, custom buttons.
-  With developer mode saved on, a **Mock Jetsons** section starts/stops mock Jetsons inside the app (IPC
+  With developer mode saved on, a **Mock devices** section starts/stops mock devices inside the app (IPC
   `mocks:*`, `startMocks` imported from `scripts/mock-jetsons.cjs`, always spread on 127.0.0.N, 1–30), adds the
  running ones as devices (user `nvidia`, own password, optional program) and removes devices on 127.x.x.x.
- Turning developer mode off or quitting stops them; saving developer mode off (only on that change, in
- `config:save`) also removes the devices on 127.x.x.x (`isMockHost` in `naming.ts`). A busy port gives "Port N
+ Turning developer mode off or quitting stops them; while it is off the devices on 127.x.x.x (`isMockHost` in
+ `naming.ts`) stay in config.json but are hidden (see App). A busy port gives "Port N
  is in use by another program" (on the owner's PC a WPS Office service holds 2201, so use another port there).
  Each mock's home has sample files (`models/`, `logs/`, `README.txt`, `.bashrc`) for the file browser.
-- `UsageHistory.tsx` — History tab of the check and action dialogs ("Last used on each Jetson", including
-  "Never" rows for Jetsons whose program has it, and the last 10 runs; refreshes live) + `DialogTabs` (Edit / History).
+- `UsageHistory.tsx` — History tab of the check and action dialogs ("Last used on each device", including
+  "Never" rows for devices whose program has it, and the last 10 runs; refreshes live) + `DialogTabs` (Edit / History).
 - `RunParamsDialog.tsx` — compact (`.modal.compact`, 560 px) dialog asking for action parameter values before a run.
 - `Fab.tsx` — the round + button (SVG icon, centred with grid; a text "+" sat off-centre).
 - `Modal.tsx` — shared dialog shell (Escape closes the topmost visible dialog only, so dialogs can nest and a
@@ -259,7 +314,10 @@ in `src/main/index.ts`.
 ## Data model (summary; see `types.ts`)
 
 - `Program { id, name, checkIds[], actionIds[] }` — order of `actionIds` is the button order.
-- `Check = CoreCheck | CheckGroup`.
+- `Check = CoreCheck | CheckGroup`. A check of its own may have `fixActionId` (an action or custom action, "Fix
+ with" in its dialog): a failed check shows a Fix button on the device screen (`CheckList` `fixFor`, runs it like
+ an action button) and in campaign cells. `withoutAction` / `withoutFunction` (`withoutFix`) and `consistent()`
+ drop it when the action goes; `actionUsers().fixes` / `functionUsers().checks` list such checks.
   - `CoreCheck { kind:'core', type:'checksum'|'fileCount'|'fileSize', path, sudo?, ... }`
     - checksum: `algorithm` cksum (default, one CRC number) | md5 | sha256, `expectedHash`. Works on a file or a
       directory (directory = combined hash over sorted file list).
@@ -298,21 +356,28 @@ in `src/main/index.ts`.
 
 | File | Location | In git? | Contents |
 |---|---|---|---|
-| `jetson-checks.json` | project root (dev) / next to the exe | **No (git-ignored)** | `{format:'jetson-manager/checks', version:2, programs, checks, actions, functions}` |
-| `config.json` | `%APPDATA%\jetson-manager\` | No | devices, settings, custom buttons |
-| `vault.json` | `%APPDATA%\jetson-manager\` | No | encrypted passwords (master password needed) |
-| `known_hosts.json` | `%APPDATA%\jetson-manager\` | No | pinned SSH host keys |
-| `history.json` | `%APPDATA%\jetson-manager\` | No | check/action run history (an unreadable file is renamed `.bad-*`) |
+| `corral-catalog.json` | project root (dev) / next to the exe | **No (git-ignored)** | `{format:'corral/catalog', version:2, programs, checks, actions, functions}` (older files say `jetson-manager/checks`; the format isn't checked on read) |
+| `config.json` | `%APPDATA%\corral\` | No | devices, settings, custom buttons |
+| `vault.json` | `%APPDATA%\corral\` | No | encrypted passwords (master password needed) |
+| `known_hosts.json` | `%APPDATA%\corral\` | No | pinned SSH host keys |
+| `history.json` | `%APPDATA%\corral\` | No | check/action run history (an unreadable file is renamed `.bad-*`) |
+| `campaigns.json` | `%APPDATA%\corral\` | No | campaigns and their tables (rows, columns, typed text, last result per cell) |
 
-To keep everything on a new PC, copy `jetson-checks.json` into the project root and the whole
-`%APPDATA%\jetson-manager` folder to the same place on the new PC. The vault works on any PC with the same master
+To keep everything on a new PC, copy `corral-catalog.json` into the project root and the whole
+`%APPDATA%\corral` folder to the same place on the new PC (old `jetson-checks.json` / `%APPDATA%\jetson-manager`
+are migrated automatically on first start). The vault works on any PC with the same master
 password.
 
 ## Testing method (used for every feature)
 
-1. Back up `jetson-checks.json` to `%TEMP%\jm-backup\`, save SHA-256 hashes of it and of
-   `%APPDATA%\jetson-manager\*.json`, then move `jetson-checks.json` aside.
-2. Start mocks: `node scripts/mock-jetsons.cjs 2 2201 nvidia`. They accept password `nvidia`, fake status/check
+1. First make sure the owner isn't running Corral (`npm run dev` in an IDE terminal, or the installed app): an
+ instance started while the catalog is moved aside sees no checks or actions and prunes the real `history.json`
+ to empty (happened once, Dec 2026). Never kill all `electron` processes blindly; stop only the test's own.
+ **Copy** (not just hash) `corral-catalog.json`, `jetson-checks.json` and `%APPDATA%\corral\*.json` to
+ `%TEMP%\jm-backup\`, save SHA-256 hashes of them and of `%APPDATA%\jetson-manager\*.json`. Don't move the
+ catalogs: the test hooks below point the catalog at the test folder too.
+2. Start mocks: `node scripts/mock-jetsons.cjs 2 2301 nvidia spread` (127.0.0.1 and .2, port 2301; seed devices
+ with `auth: 'custom'` and their own password). They accept password `nvidia`, fake status/check
    output (mock #2 has 9 instead of 12 `.bin` files and one 1000-byte file; mock #3 has modified checksums; paths
    containing `missing` don't exist), serve SFTP sandboxed in `%TEMP%\mock-jetson-N`, and any exec command
    containing `mock-fail` exits 1. The exact commands behind a function's `device.readFile` / `writeFile` /
@@ -325,8 +390,14 @@ password.
    `capturePage()` to `%TEMP%\jm-*.png`. Temporarily add to `src/main/index.ts`:
    - after the `preload-error` line:
      `if (process.env.JM_SELFTEST) contents.once('did-finish-load', () => void import('./selftest').then((m) => m.runSelfTest(contents)))`
-   - before `requestSingleInstanceLock`:
-     `if (process.env.JM_SELFTEST_DIR) app.setPath('userData', process.env.JM_SELFTEST_DIR)`
+   - instead of the `useDataDir()` line (so the test never touches `%APPDATA%`):
+     `if (process.env.JM_SELFTEST_DIR) app.setPath('userData', process.env.JM_SELFTEST_DIR); else useDataDir()`
+   - and as the first line of `checksFilePath()` in `paths.ts`:
+     `if (process.env.JM_SELFTEST_DIR) return path.join(process.env.JM_SELFTEST_DIR, CATALOG_FILE)`
+   A screenshot's 1 px nudge is a resize, which closes open menus: capture menus without it.
+   To find the open dialog use `getClientRects().length`, not `offsetParent` (null for the fixed `.modal`), or
+   inputs get typed into the page behind it. `clipboard.readText()` is async in this Electron. Files a test
+   writes into the mocks' homes (`%TEMP%\mock-jetson-N`) show up in the owner's in-app mocks: delete them after.
    `capturePage()` can return blank or stale frames when the window is covered: call `win.setAlwaysOnTop(true)`
    at the start and nudge the content size by 1 px before each capture (and retry on `UnknownVizError`).
    When the PC is locked the window produces no frames, so xterm never redraws its DOM: before reading terminal
@@ -336,9 +407,9 @@ password.
    `char` events; keyDown/keyUp for Enter, End, Escape); read its text from `.view-lines`.
 4. Run: `$env:JM_SELFTEST='1'; $env:JM_SELFTEST_DIR="$env:TEMP\jm-selftest-data"; npm run dev`, or
    `npx electron-vite preview` to test the production build loaded from `file://` (needed for anything with workers).
-5. Afterwards: kill the processes, restore `jetson-checks.json` from the hashed backup copy (dev runs write their
- own `jetson-checks.json` into the project root), delete `selftest.ts` and the two hook lines, delete
-   temp data, verify hashes match. Keep the screenshots (reports embed them).
+   Build first (`npx electron-vite build`), then `npx electron-vite preview --skipBuild`.
+5. Afterwards: kill the test's processes (electron whose command line contains the project path, and the mocks),
+ delete `selftest.ts` and undo the three hook lines, delete temp data, verify hashes match. Keep the screenshots (reports embed them).
 
 ## History
 
@@ -368,7 +439,18 @@ password.
  - Dashboard filter remembered, files toolbar Download, unknown-type viewer choice, text editing with save,
  more text extensions, non-selectable text, Ctrl+S save-and-stay in dialogs, expert / normal mode with
  inspect-to-edit on the device screen, resizable device side bars (Dec 2026; 46-point selftest on the
- production build passed).
+ production build passed). Committed as `9ef2ed2`.
+ - Renamed to **Corral** (targets Ubuntu machines in general): app/installer names, appId `com.corral.app`, UI
+ says "device", data moved to `%APPDATA%\corral` + `corral-catalog.json` with a one-time copy from the old names
+ (verified on the owner's real data: originals unchanged, copies identical).
+ - Device screen action / command buttons redesigned as rows; Test tab for actions and for checks of every type
+ (Dec 2026; 34-point selftest on the production build passed).
+ - **Campaigns** page (normal mode only): a table of devices × checks / actions, run per cell, row, column or all
+ (Dec 2026; 37-point selftest on the production build passed).
+ - Campaigns in both modes with a campaign list instead of a select, several tables per campaign, text columns;
+ check fix actions (device screen + campaign cells); master password for expert mode; mock devices hidden
+ outside developer mode; right-click copy in the terminal (Dec 2026; 43-point selftest on the production build
+ passed).
 
 ## Open items / ideas not done yet
 
@@ -382,6 +464,6 @@ password.
   command it started keeps running on the device until its own limit.)
 - Custom buttons from Settings still exist alongside actions (shown as "Commands"); owner may want them removed.
 - sshd on devices may log the TCP status probes.
-- NSIS uninstall might delete `jetson-checks.json` next to the installed exe — owner was asked about a backup
+- NSIS uninstall might delete `corral-catalog.json` next to the installed exe — owner was asked about a backup
   strategy, no answer yet.
 - Duplicate button and reordering of checks in the list were dropped earlier; could return if asked.

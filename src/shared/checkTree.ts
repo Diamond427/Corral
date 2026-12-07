@@ -156,7 +156,7 @@ export function uniqueName(name: string, taken: Iterable<string>): string {
 }
 
 /** Tags the checks file next to the executable. */
-export const CHECKS_FORMAT = 'jetson-manager/checks'
+export const CHECKS_FORMAT = 'corral/catalog'
 
 // ---------- validation and migration ----------
 
@@ -251,9 +251,11 @@ export function normalizeChecks(raw: unknown[], onError: (message: string) => vo
     const where = `check ${i + 1}`
     try {
       if (!isObject(r)) throw new Error(`${where}: not an object`)
+      const first = out.length
       if (r.kind === 'core') out.push(normalizeCore(r, where))
       else if (isCurrentGroup(r)) out.push(normalizeGroup(r, where))
       else out.push(...migrateLegacy(r, where))
+      if (str(r, 'fixActionId') && out[first]) out[first].fixActionId = str(r, 'fixActionId')
     } catch (err) {
       onError((err as Error).message)
     }

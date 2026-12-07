@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer, webUtils, type IpcRendererEvent } from 'electron'
-import type { ActionRun, DeviceChecks, DeviceStatus, JetsonApi, UsageKind } from '../shared/types'
+import type { ActionRun, Campaign, DeviceChecks, DeviceStatus, AppApi, UsageKind } from '../shared/types'
 
 function subscribe<A extends unknown[]>(channel: string, cb: (...args: A) => void): () => void {
   const listener = (_e: IpcRendererEvent, ...args: unknown[]): void => cb(...(args as A))
@@ -9,12 +9,13 @@ function subscribe<A extends unknown[]>(channel: string, cb: (...args: A) => voi
 
 let readToken = 0
 
-const api: JetsonApi = {
+const api: AppApi = {
   vaultState: () => ipcRenderer.invoke('vault:state'),
   createVault: (master) => ipcRenderer.invoke('vault:create', master),
   unlockVault: (master) => ipcRenderer.invoke('vault:unlock', master),
   lockVault: () => ipcRenderer.invoke('vault:lock'),
   changeMaster: (current, next) => ipcRenderer.invoke('vault:change', current, next),
+  verifyMaster: (master) => ipcRenderer.invoke('vault:verify', master),
   resetVault: () => ipcRenderer.invoke('vault:reset'),
   getConfig: () => ipcRenderer.invoke('config:get'),
   saveConfig: (config) => ipcRenderer.invoke('config:save', config),
@@ -25,7 +26,9 @@ const api: JetsonApi = {
   onCheckResults: (cb) => subscribe<[DeviceChecks]>('checks:update', cb),
   runChecks: (id) => ipcRenderer.invoke('checks:run', id),
   probeCheck: (id, check) => ipcRenderer.invoke('checks:probe', id, check),
+  testCheck: (id, check) => ipcRenderer.invoke('checks:test', id, check),
   runAction: (deviceId, actionId, params) => ipcRenderer.invoke('actions:run', deviceId, actionId, params),
+  testAction: (deviceId, action, params) => ipcRenderer.invoke('actions:test', deviceId, action, params),
   stopAction: (runId) => ipcRenderer.invoke('actions:stop', runId),
   getActionRuns: () => ipcRenderer.invoke('actions:all'),
   onActionRun: (cb) => subscribe<[ActionRun]>('actions:update', cb),
@@ -35,6 +38,13 @@ const api: JetsonApi = {
   startMocks: (count, port, password) => ipcRenderer.invoke('mocks:start', count, port, password),
   stopMocks: () => ipcRenderer.invoke('mocks:stop'),
   onHistory: (cb) => subscribe<[UsageKind, string]>('history:update', cb),
+  getCampaigns: () => ipcRenderer.invoke('campaigns:all'),
+  saveCampaigns: (list) => ipcRenderer.invoke('campaigns:save', list),
+  runCampaign: (target) => ipcRenderer.invoke('campaigns:run', target),
+  fixCampaignCell: (target, params) => ipcRenderer.invoke('campaigns:fix', target, params),
+  stopCampaign: (id, tableId) => ipcRenderer.invoke('campaigns:stop', id, tableId),
+  clearCampaign: (id, tableId, cells) => ipcRenderer.invoke('campaigns:clear', id, tableId, cells),
+  onCampaign: (cb) => subscribe<[Campaign]>('campaigns:update', cb),
   forgetHostKey: (id) => ipcRenderer.invoke('device:forgetHostKey', id),
   listFiles: (id, dir) => ipcRenderer.invoke('files:list', id, dir),
   downloadFiles: (id, remotePaths) => ipcRenderer.invoke('files:download', id, remotePaths),

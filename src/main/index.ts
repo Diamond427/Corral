@@ -3,19 +3,32 @@ import { randomUUID } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import { startMocks } from '../../scripts/mock-jetsons.cjs'
-import { isMockHost } from '../shared/naming'
-import type { AppConfig, CoreCheck, DeviceStatus, JsFunction, MockStatus, UsageKind, VaultState } from '../shared/types'
+import type {
+  Action,
+  AppConfig,
+  Campaign,
+  CampaignCells,
+  CoreCheck,
+  DeviceStatus,
+  JsFunction,
+  MockStatus,
+  UsageKind,
+  VaultState
+} from '../shared/types'
 import { ActionRunner } from './actions'
+import { CampaignRunner } from './campaigns'
 import { CheckRunner } from './checks'
 import { getPublicConfig, loadConfig, saveConfig } from './config'
 import { DeviceManager, type ShellSink } from './devices'
 import { FunctionRunner } from './functions'
 import { History } from './history'
-import { checksFilePath, configDir } from './paths'
+import { APP_NAME, checksFilePath, configDir, useDataDir } from './paths'
 import { download, listDir, readHead, renameRemote, sftpPath, upload, writeRemote } from './transfer'
-import { changeMaster, createVault, isUnlocked, lockVault, resetVault, unlockVault, vaultExists } from './vault'
+import { changeMaster, createVault, isUnlocked, lockVault, resetVault, unlockVault, vaultExists, verifyMaster } from './vault'
 
 let mainWindow: BrowserWindow | null = null
+/** Set by a right master password; the next config save may turn expert mode on (and uses it up). */
+let expertGranted = false
 
 const manager = new DeviceManager((status: DeviceStatus) => {
   checks.onStatus(status)
@@ -36,11 +49,17 @@ const checks = new CheckRunner(
 
 const actions = new ActionRunner(manager, functions, (run) => mainWindow?.webContents.send('actions:update', run), history)
 
+const campaigns = new CampaignRunner(
+  { runner: { exec, functions }, actions, history, statuses: () => manager.statuses() },
+  (campaign) => mainWindow?.webContents.send('campaigns:update', campaign)
+)
+
 function configure(config: AppConfig): void {
   history.configure(config)
   functions.configure(config)
   checks.configure(config)
   actions.configure(config)
+  campaigns.configure(config)
 }
 
 function start(): void {
@@ -59,7 +78,7 @@ function createWindow(): void {
     height: 900,
     minWidth: 800,
     minHeight: 560,
-    title: 'Jetson Manager',
+    title: APP_NAME,
     backgroundColor: '#0f1115',
     autoHideMenuBar: true,
     // Must match --titlebar-h and the title bar colours in styles.css.
@@ -109,7 +128,7 @@ async function downloadAll(id: string, remotePaths: string[], dir: string): Prom
 
 /** Dragged files are copied here first; Explorer copies them from here after the drop, so they are removed later. */
 function dragRoot(): string {
-  const root = path.join(app.getPath('temp'), 'jetson-manager-drag')
+  const root = path.join(app.getPath('temp'), 'corral-drag')
   fs.mkdirSync(root, { recursive: true })
   const hourAgo = Date.now() - 3600_000
   for (const name of fs.readdirSync(root)) {
@@ -140,6 +159,8 @@ function requireUnlocked(): void {
 }
 
 function lock(): void {
+  expertGranted = false
+  campaigns.stopAll()
   actions.stopAll()
   manager.stopAll()
   checks.stop()
@@ -162,6 +183,12 @@ function registerIpc(): void {
     requireUnlocked()
     return changeMaster(current, next)
   })
+  ipcMain.handle('vault:verify', async (_e, master: string) => {
+    requireUnlocked()
+    const ok = await verifyMaster(master)
+    expertGranted = ok
+    return ok
+  })
   ipcMain.handle('vault:reset', () => {
     lock()
     resetVault()
@@ -171,8 +198,11 @@ function registerIpc(): void {
 
   ipcMain.handle('config:save', (_e, request: AppConfig) => {
     requireUnlocked()
-    const leavingDevMode = getPublicConfig().developerMode && !request.developerMode
-    const next = leavingDevMode ? { ...request, devices: request.devices.filter((d) => !isMockHost(d.host)) } : request
+    if (request.expertMode && !getPublicConfig().expertMode) {
+      if (!expertGranted) throw new Error('Enter the master password to turn on expert mode.')
+      expertGranted = false
+    }
+    const next = request
     const changed = new Set(
       next.devices
         .filter((d) => (d.auth === 'custom' && d.password !== undefined) || (d.auth === 'default' && next.defaultPassword !== undefined))
@@ -278,11 +308,19 @@ function registerIpc(): void {
     requireUnlocked()
     return checks.probe(id, check)
   })
+  ipcMain.handle('checks:test', (_e, id: string, check: CoreCheck) => {
+    requireUnlocked()
+    return checks.test(id, check)
+  })
 
   ipcMain.handle('actions:all', () => actions.all())
   ipcMain.handle('actions:run', (_e, deviceId: string, actionId: string, params?: Record<string, string>) => {
     requireUnlocked()
     actions.run(deviceId, actionId, params ?? {})
+  })
+  ipcMain.handle('actions:test', (_e, deviceId: string, action: Action, params?: Record<string, string>) => {
+    requireUnlocked()
+    return actions.test(deviceId, action, params ?? {})
   })
   ipcMain.handle('actions:stop', (_e, runId: string) => actions.stop(runId))
   ipcMain.handle('functions:test', (_e, deviceId: string, fn: JsFunction, args: Record<string, string>, strict?: boolean) => {
@@ -292,6 +330,28 @@ function registerIpc(): void {
   ipcMain.handle('history:get', (_e, kind: UsageKind, id: string) => {
     requireUnlocked()
     return history.get(kind, id)
+  })
+
+  ipcMain.handle('campaigns:all', () => {
+    requireUnlocked()
+    return campaigns.all()
+  })
+  ipcMain.handle('campaigns:save', (_e, list: Campaign[]) => {
+    requireUnlocked()
+    return campaigns.save(list)
+  })
+  ipcMain.handle('campaigns:run', (_e, target: CampaignCells) => {
+    requireUnlocked()
+    campaigns.run(target)
+  })
+  ipcMain.handle('campaigns:fix', (_e, target: CampaignCells, params?: Record<string, string>) => {
+    requireUnlocked()
+    campaigns.fix(target, params ?? {})
+  })
+  ipcMain.handle('campaigns:stop', (_e, id: string, tableId: string) => campaigns.stop(id, tableId))
+  ipcMain.handle('campaigns:clear', (_e, id: string, tableId: string, cells?: CampaignCells['cells']) => {
+    requireUnlocked()
+    campaigns.clear(id, tableId, cells)
   })
 
   ipcMain.handle('status:all', () => manager.statuses())
@@ -340,6 +400,9 @@ function registerIpc(): void {
   })
 }
 
+app.setName(APP_NAME)
+useDataDir()
+
 if (!app.requestSingleInstanceLock()) {
   app.quit()
 } else {
@@ -352,6 +415,7 @@ if (!app.requestSingleInstanceLock()) {
     try {
       loadConfig()
       history.load()
+      campaigns.load()
     } catch (err) {
       dialog.showErrorBox(
         'Cannot read settings',
@@ -370,7 +434,8 @@ if (!app.requestSingleInstanceLock()) {
   })
   app.on('will-quit', () => {
     history.flush()
+    campaigns.flush()
     void stopMocks()
-    fs.rmSync(path.join(app.getPath('temp'), 'jetson-manager-drag'), { recursive: true, force: true })
+    fs.rmSync(path.join(app.getPath('temp'), 'corral-drag'), { recursive: true, force: true })
   })
 }

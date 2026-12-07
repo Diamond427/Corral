@@ -13,7 +13,16 @@ import {
 } from '../../shared/actionTree'
 import { indexChecks, newId, type Catalog, type CheckIndex } from '../../shared/checkTree'
 import { FUNCTION_TIMEOUT_SEC, callText, missingArg } from '../../shared/functionTree'
-import type { Action, ActionStep, AppConfig, CoreAction, CoreActionType, DeviceStatus, FunctionStep, JsFunction } from '../../shared/types'
+import type {
+  Action,
+  ActionStep,
+  AppConfig,
+  CoreAction,
+  CoreActionType,
+  DeviceStatus,
+  FunctionStep,
+  JsFunction
+} from '../../shared/types'
 import { api } from './api'
 import { describe, MoveButtons, swap, type Move } from './ChecksPage'
 import CodeEditor from './CodeEditor'
@@ -22,6 +31,7 @@ import Fab from './Fab'
 import FunctionArgs from './FunctionArgs'
 import Modal from './Modal'
 import ParamsEditor from './ParamsEditor'
+import { ActionTest } from './TestPanels'
 import UsageHistoryView, { DialogTabs } from './UsageHistory'
 import { Hint, usePlaceholder } from './verbose'
 
@@ -57,7 +67,8 @@ function stepProblem(s: ActionStep, label: string, functions: JsFunction[]): str
     if (!local) return `${label}: choose the folder on this PC to save it in.`
   }
   // A path that starts with a parameter is only known when the action runs.
-  if (!isAbsoluteWindowsPath(local) && !local.startsWith('{')) return `${label}: use a full path on this PC, such as C:\\Builds.`
+  if (!isAbsoluteWindowsPath(local) && !local.startsWith('{'))
+    return `${label}: use a full path on this PC, such as C:\\Builds.`
   return null
 }
 
@@ -94,12 +105,15 @@ function describeAction(action: Action, catalog: Catalog): string {
 
 function usedByText(id: string, catalog: Catalog): string[] {
   const users = actionUsers(id, catalog)
-  return [...users.programs.map((p) => `program ${p.name}`), ...users.actions.map((a) => a.name)]
+  return [
+    ...users.programs.map((p) => `program ${p.name}`),
+    ...users.actions.map((a) => a.name),
+    ...users.fixes.map((c) => `the fix of check ${c.name}`)
+  ]
 }
 
 type DialogState =
-  | { kind: 'steps'; action?: Action; name?: string }
-  | { kind: 'custom'; fn?: JsFunction; name?: string }
+  { kind: 'steps'; action?: Action; name?: string } | { kind: 'custom'; fn?: JsFunction; name?: string }
 
 export default function ActionsPage({ config, statuses, onSave }: Props): React.JSX.Element {
   const [dialog, setDialog] = useState<DialogState | null>(null)
@@ -113,7 +127,7 @@ export default function ActionsPage({ config, statuses, onSave }: Props): React.
 
       <Hint>
         <p className="muted small">
-          An action runs its steps in order: <b>upload</b> files from this PC, <b>run a command</b> on the Jetson,{' '}
+          An action runs its steps in order: <b>upload</b> files from this PC, <b>run a command</b> on the device,{' '}
           <b>download</b> files to this PC, run a <b>custom action</b>, an existing <b>check</b>, or another{' '}
           <b>action</b>. The first step that fails stops the action and shows why. A <b>custom action</b> is your own
           JavaScript for anything the steps can't do; it can also be used as a check. Add actions to a program on the
@@ -174,6 +188,7 @@ export default function ActionsPage({ config, statuses, onSave }: Props): React.
         <ActionDialog
           key={`steps-${dialog.action?.id ?? 'new'}`}
           config={config}
+          statuses={statuses}
           action={dialog.action}
           initialName={dialog.name}
           onSwitchType={dialog.action ? undefined : (name) => setDialog({ kind: 'custom', name })}
@@ -201,6 +216,7 @@ export default function ActionsPage({ config, statuses, onSave }: Props): React.
 
 export function ActionDialog(props: {
   config: AppConfig
+  statuses: Record<string, DeviceStatus>
   /** Omit to add a new action. */
   action?: Action
   initialName?: string
@@ -208,13 +224,15 @@ export function ActionDialog(props: {
   onSave(config: AppConfig): Promise<void>
   onClose(): void
 }): React.JSX.Element {
-  const { config, onSave, onClose, onSwitchType } = props
+  const { config, statuses, onSave, onClose, onSwitchType } = props
   const [original, setOriginal] = useState(props.action)
-  const [initial, setInitial] = useState<Action>(() => original ?? { id: newId(), name: props.initialName ?? '', steps: [] })
+  const [initial, setInitial] = useState<Action>(
+    () => original ?? { id: newId(), name: props.initialName ?? '', steps: [] }
+  )
   const [draft, setDraft] = useState(initial)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
-  const [tab, setTab] = useState<'edit' | 'history'>('edit')
+  const [tab, setTab] = useState<'edit' | 'test' | 'history'>('edit')
   const nameRef = useRef<HTMLInputElement>(null)
   const ph = usePlaceholder()
 
@@ -224,6 +242,14 @@ export function ActionDialog(props: {
   const checkIndex = indexChecks(config.checks)
   const actionIndex = indexActions([...others, draft])
   const dirty = JSON.stringify(draft) !== JSON.stringify(initial)
+  const onlineDevices = config.devices.filter((d) => statuses[d.id]?.state === 'online')
+  // The name doesn't matter for a test run.
+  const testProblem = validate({ ...draft, name: draft.id }, config)
+  const tabs: ['edit' | 'test' | 'history', string][] = [
+    ['edit', 'Edit'],
+    ['test', 'Test'],
+    ...(original ? ([['history', 'History']] as ['history', string][]) : [])
+  ]
 
   const update = (patch: Partial<Action>): void => {
     setDraft((a) => ({ ...a, ...patch }))
@@ -253,7 +279,10 @@ export function ActionDialog(props: {
   const save = (keepOpen = false): void => {
     if (saving || (original && !dirty)) return
     const problem = validate(draft, config)
-    if (problem) return setError(problem)
+    if (problem) {
+      setTab('edit')
+      return setError(problem)
+    }
     const params = draft.params?.map((p) => ({ ...p, name: p.name.trim() }))
     const next = { ...draft, name: draft.name.trim(), params: params?.length ? params : undefined }
     const actions = original ? config.actions.map((a) => (a.id === original.id ? next : a)) : [...config.actions, next]
@@ -276,7 +305,7 @@ export function ActionDialog(props: {
       title={original ? `Edit ${original.name}` : 'Add an action'}
       onClose={close}
       onSave={() => save(true)}
-      head={original && <DialogTabs value={tab} onChange={setTab} />}
+      head={<DialogTabs value={tab} onChange={setTab} tabs={tabs} />}
       foot={
         <>
           {error && <span className="msg-error small dialog-error">{error}</span>}
@@ -293,119 +322,128 @@ export function ActionDialog(props: {
         </>
       }
     >
-      {tab === 'history' && original ? (
-        <UsageHistoryView kind="action" id={original.id} config={config} />
-      ) : (
-        <>
-          <div className="form-grid wide">
-            <label>Name</label>
-            <input
-              ref={nameRef}
-              className="check-title"
-              placeholder={ph('e.g. Deploy model')}
-              value={draft.name}
-              onChange={(e) => update({ name: e.target.value })}
-            />
-            {onSwitchType && !original && (
-              <TypeSelect
-                value="steps"
-                onChange={() => {
-                  const keepsOnlyName = JSON.stringify({ ...draft, name: initial.name }) === JSON.stringify(initial)
-                  if (keepsOnlyName || confirm('Discard the steps and parameters?')) onSwitchType(draft.name)
-                }}
-              />
-            )}
-            <label>Ask first</label>
-            <label className="inline">
-              <input
-                type="checkbox"
-                checked={!!draft.confirm}
-                onChange={(e) => update({ confirm: e.target.checked || undefined })}
-              />
-              <Hint>
-                <span className="muted small">confirm before running it on a device</span>
-              </Hint>
-            </label>
-          </div>
-
-          <ParamsEditor
-            params={draft.params ?? []}
-            onChange={(params) => update({ params })}
-            labelHeader="Label in the run dialog"
-            usage="Use in steps as"
-            token={(name) => `{${name}}`}
-            hint={
-              <p className="muted small">
-                Asked for each time the action runs. Write <code>{'{name}'}</code> in a command, an upload or download
-                path (for example <code>{'C:\\Builds\\{file}'}</code> or <code>{'/opt/app/{file}'}</code>) or a custom
-                action's value and it is replaced with the value entered. In commands the value is inserted as typed, so put
-                quotes around it if it can contain spaces: <code>{'cp "{file}" /tmp'}</code>. <code>{'{device}'}</code>{' '}
-                and <code>{'{date}'}</code> already work in paths on this PC.
-              </p>
-            }
+      {tab === 'history' && original && <UsageHistoryView kind="action" id={original.id} config={config} />}
+      <div className="tab-panel" hidden={tab !== 'test'}>
+        <ActionTest action={draft} config={config} online={onlineDevices} problem={testProblem} />
+      </div>
+      {/* Stays mounted behind the other tabs so the command editors keep their undo history. */}
+      <div className="tab-panel" hidden={tab !== 'edit'}>
+        <div className="form-grid wide">
+          <label>Name</label>
+          <input
+            ref={nameRef}
+            className="check-title"
+            placeholder={ph('e.g. Deploy model')}
+            value={draft.name}
+            onChange={(e) => update({ name: e.target.value })}
           />
-          <h4 className="dialog-section">Steps</h4>
-
-          <div className="group-children">
-            {draft.steps.length === 0 && <div className="muted small">{ph('No steps yet. Use + Add step below.', 'No steps')}</div>}
-            {draft.steps.map((step, i) => {
-              const move = {
-                first: i === 0,
-                last: i === draft.steps.length - 1,
-                onMove: (d: -1 | 1) => setSteps(swap(draft.steps, step.id, d))
-              }
-              const remove = (): void => setSteps(draft.steps.filter((s) => s.id !== step.id))
-              const change = (patch: Partial<CoreAction>): void =>
-                setSteps(draft.steps.map((s) => (s.id === step.id && s.kind === 'do' ? { ...s, ...patch } : s)))
-              if (step.kind === 'do')
-                return <CoreActionEditor key={step.id} index={i} step={step} move={move} onRemove={remove} onChange={change} />
-              if (step.kind === 'fn')
-                return (
-                  <FunctionStepEditor
-                    key={step.id}
-                    index={i}
-                    step={step}
-                    functions={config.functions}
-                    move={move}
-                    onRemove={remove}
-                    onChange={(patch) =>
-                      setSteps(draft.steps.map((s) => (s.id === step.id && s.kind === 'fn' ? { ...s, ...patch } : s)))
-                    }
-                  />
-                )
-              const check = step.kind === 'check' ? checkIndex.get(step.checkId) : undefined
-              const called = step.kind === 'call' ? actionIndex.get(step.actionId) : undefined
-              const summary = check ? describe(check, checkIndex, config.functions) : called ? describeAction(called, config) : ''
-              return (
-                <section key={step.id} className="panel ref-row">
-                  <div className="check-editor-head">
-                    <span className="step-number">{i + 1}</span>
-                    <span className={`badge ${step.kind === 'check' ? 'group-badge' : 'action-badge'}`}>
-                      {step.kind === 'check' ? 'Check' : 'Action'}
-                    </span>
-                    <b>{check?.name ?? called?.name ?? '(deleted)'}</b>
-                    <span className="muted small ref-summary" title={summary}>
-                      {summary}
-                    </span>
-                    <div className="spacer" />
-                    <MoveButtons {...move} />
-                    <button className="danger" onClick={remove}>
-                      Remove
-                    </button>
-                  </div>
-                </section>
-              )
-            })}
-            <AddStepMenu
-              action={draft}
-              config={config}
-              actionIndex={actionIndex}
-              others={others}
-              onAdd={(step) => setSteps([...draft.steps, step])}
+          {onSwitchType && !original && (
+            <TypeSelect
+              value="steps"
+              onChange={() => {
+                const keepsOnlyName = JSON.stringify({ ...draft, name: initial.name }) === JSON.stringify(initial)
+                if (keepsOnlyName || confirm('Discard the steps and parameters?')) onSwitchType(draft.name)
+              }}
             />
-          </div>
-        </>
-      )}
+          )}
+          <label>Ask first</label>
+          <label className="inline">
+            <input
+              type="checkbox"
+              checked={!!draft.confirm}
+              onChange={(e) => update({ confirm: e.target.checked || undefined })}
+            />
+            <Hint>
+              <span className="muted small">confirm before running it on a device</span>
+            </Hint>
+          </label>
+        </div>
+
+        <ParamsEditor
+          params={draft.params ?? []}
+          onChange={(params) => update({ params })}
+          labelHeader="Label in the run dialog"
+          usage="Use in steps as"
+          token={(name) => `{${name}}`}
+          hint={
+            <p className="muted small">
+              Asked for each time the action runs. Write <code>{'{name}'}</code> in a command, an upload or download
+              path (for example <code>{'C:\\Builds\\{file}'}</code> or <code>{'/opt/app/{file}'}</code>) or a custom
+              action's value and it is replaced with the value entered. In commands the value is inserted as typed, so
+              put quotes around it if it can contain spaces: <code>{'cp "{file}" /tmp'}</code>.{' '}
+              <code>{'{device}'}</code> and <code>{'{date}'}</code> already work in paths on this PC.
+            </p>
+          }
+        />
+        <h4 className="dialog-section">Steps</h4>
+
+        <div className="group-children">
+          {draft.steps.length === 0 && (
+            <div className="muted small">{ph('No steps yet. Use + Add step below.', 'No steps')}</div>
+          )}
+          {draft.steps.map((step, i) => {
+            const move = {
+              first: i === 0,
+              last: i === draft.steps.length - 1,
+              onMove: (d: -1 | 1) => setSteps(swap(draft.steps, step.id, d))
+            }
+            const remove = (): void => setSteps(draft.steps.filter((s) => s.id !== step.id))
+            const change = (patch: Partial<CoreAction>): void =>
+              setSteps(draft.steps.map((s) => (s.id === step.id && s.kind === 'do' ? { ...s, ...patch } : s)))
+            if (step.kind === 'do')
+              return (
+                <CoreActionEditor key={step.id} index={i} step={step} move={move} onRemove={remove} onChange={change} />
+              )
+            if (step.kind === 'fn')
+              return (
+                <FunctionStepEditor
+                  key={step.id}
+                  index={i}
+                  step={step}
+                  functions={config.functions}
+                  move={move}
+                  onRemove={remove}
+                  onChange={(patch) =>
+                    setSteps(draft.steps.map((s) => (s.id === step.id && s.kind === 'fn' ? { ...s, ...patch } : s)))
+                  }
+                />
+              )
+            const check = step.kind === 'check' ? checkIndex.get(step.checkId) : undefined
+            const called = step.kind === 'call' ? actionIndex.get(step.actionId) : undefined
+            const summary = check
+              ? describe(check, checkIndex, config.functions)
+              : called
+                ? describeAction(called, config)
+                : ''
+            return (
+              <section key={step.id} className="panel ref-row">
+                <div className="check-editor-head">
+                  <span className="step-number">{i + 1}</span>
+                  <span className={`badge ${step.kind === 'check' ? 'group-badge' : 'action-badge'}`}>
+                    {step.kind === 'check' ? 'Check' : 'Action'}
+                  </span>
+                  <b>{check?.name ?? called?.name ?? '(deleted)'}</b>
+                  <span className="muted small ref-summary" title={summary}>
+                    {summary}
+                  </span>
+                  <div className="spacer" />
+                  <MoveButtons {...move} />
+                  <button className="danger" onClick={remove}>
+                    Remove
+                  </button>
+                </div>
+              </section>
+            )
+          })}
+          <AddStepMenu
+            action={draft}
+            config={config}
+            actionIndex={actionIndex}
+            others={others}
+            onAdd={(step) => setSteps([...draft.steps, step])}
+          />
+        </div>
+      </div>
     </Modal>
   )
 }
@@ -469,10 +507,15 @@ function AddStepMenu(props: {
             ))}
           {menu === 'function' &&
             (config.functions.length === 0 ? (
-              <div className="muted small menu-note">No custom actions yet. Add one with the + button, type Custom action.</div>
+              <div className="muted small menu-note">
+                No custom actions yet. Add one with the + button, type Custom action.
+              </div>
             ) : (
               config.functions.map((f) => (
-                <button key={f.id} onClick={() => add({ kind: 'fn', id: newId(), name: '', functionId: f.id, args: {} })}>
+                <button
+                  key={f.id}
+                  onClick={() => add({ kind: 'fn', id: newId(), name: '', functionId: f.id, args: {} })}
+                >
                   {f.name} <span className="muted small">custom</span>
                 </button>
               ))
@@ -650,7 +693,11 @@ function CoreActionEditor(props: {
         )}
         <label>Run as root</label>
         <label className="inline">
-          <input type="checkbox" checked={!!s.sudo} onChange={(e) => onChange({ sudo: e.target.checked || undefined })} />
+          <input
+            type="checkbox"
+            checked={!!s.sudo}
+            onChange={(e) => onChange({ sudo: e.target.checked || undefined })}
+          />
           <Hint>
             <span className="muted small">
               {s.type === 'command'

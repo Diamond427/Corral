@@ -1,5 +1,6 @@
 node_modules/
 out/
 release/
+corral-catalog.json
 jetson-checks.json
 creds-for-test.txt

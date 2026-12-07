@@ -58,7 +58,7 @@ export default function LockScreen({ exists, onUnlocked, onReset }: Props): Reac
       >
         <div className="lock-brand">
           <AppIcon size={44} />
-          Jetson Manager
+          Corral
         </div>
         <h2>{exists ? 'Unlock' : 'Create a master password'}</h2>
         <p className="muted small">

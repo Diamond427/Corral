@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { actionParams, indexActions, paramsText } from '../../shared/actionTree'
+import { actionParams, indexActions } from '../../shared/actionTree'
 import { deviceCores, programOf } from '../../shared/checkTree'
 import { programActions } from '../../shared/functionTree'
 import type {
@@ -10,8 +10,7 @@ import type {
   DeviceChecks,
   DeviceConfig,
   DeviceStatus,
-  ExecResult,
-  StepRun
+  ExecResult
 } from '../../shared/types'
 import { ActionDialog } from './ActionsPage'
 import { api, errorText, stateLabel } from './api'
@@ -19,8 +18,9 @@ import CheckList, { summaryText } from './CheckList'
 import { CheckDialog } from './ChecksPage'
 import CustomActionDialog from './CustomActionDialog'
 import FileBrowser from './FileBrowser'
-import { EditIcon, LeftPanelIcon, RightPanelIcon } from './icons'
+import { EditIcon, LeftPanelIcon, PlayIcon, RightPanelIcon, TerminalIcon } from './icons'
 import RunParamsDialog from './RunParamsDialog'
+import RunView from './RunView'
 import Terminal, { type TerminalHandle } from './Terminal'
 
 interface Props {
@@ -35,60 +35,6 @@ interface Props {
   actionRun?: ActionRun
   /** Inactive tabs stay mounted but hidden, so their terminal sessions keep running. */
   active: boolean
-}
-
-const STEP_ICON: Record<StepRun['state'], string> = { pending: '○', running: '…', pass: '✓', fail: '✗', skipped: '–' }
-function RunView({ run }: { run: ActionRun }): React.JSX.Element {
-  const failedAt = run.steps.findIndex((s) => s.state === 'fail')
-  const label =
-    run.state === 'running'
-      ? run.stopping
-        ? 'Stopping after this step…'
-        : 'Running…'
-      : run.state === 'pass'
-        ? 'Done'
-        : run.state === 'stopped'
-          ? 'Stopped'
-          : `Failed at step ${failedAt + 1}`
-  const took = run.finishedAt ? ` · ${((run.finishedAt - run.startedAt) / 1000).toFixed(1)}s` : ''
-  return (
-    <div className={`run run-${run.state}`}>
-      <div className="log-title">
-        <b>{run.name}</b>
-        <span className={`run-state ${run.state}`}>{label}</span>
-        <span className="muted small">
-          {new Date(run.startedAt).toLocaleTimeString()}
-          {took}
-        </span>
-        {run.params && (
-          <span className="run-params small mono" title={paramsText(run.params)}>
-            {paramsText(run.params)}
-          </span>
-        )}
-        <div className="spacer" />
-        {run.state === 'running' && (
-          <button disabled={run.stopping} onClick={() => void api.stopAction(run.runId)}>
-            Stop
-          </button>
-        )}
-      </div>
-      <ol className="run-steps">
-        {run.steps.map((s, i) => (
-          <li key={i} className={`check ${s.state}`}>
-            <span className="check-icon">{STEP_ICON[s.state]}</span>
-            <span className="check-name">{s.label}</span>
-            {s.message && <span className={s.state === 'fail' ? 'check-msg' : 'step-msg muted small'}>{s.message}</span>}
-            {s.output && (
-              <details className="step-output" open={s.state === 'fail'}>
-                <summary className="muted small">Output</summary>
-                <pre className="output">{s.output}</pre>
-              </details>
-            )}
-          </li>
-        ))}
-      </ol>
-    </div>
-  )
 }
 
 const FILES_KEY = 'jm.deviceFiles'
@@ -346,6 +292,15 @@ export default function DeviceView(props: Props): React.JSX.Element {
               device={device}
               results={checkResults}
               onInspect={expert ? (id) => setInspected({ kind: 'check', id }) : undefined}
+              fixFor={(check) => {
+                const fix = programActions(source).find((a) => a.id === check.fixActionId)
+                if (!fix) return undefined
+                return {
+                  label: !online ? 'The device is not online' : busy ? 'Another action is running' : `Run ${fix.name} to fix this`,
+                  disabled: !online || busy,
+                  run: () => runAction(fix)
+                }
+              }}
             />
           </section>
 
@@ -355,50 +310,61 @@ export default function DeviceView(props: Props): React.JSX.Element {
               <div className="muted small">{program ? `${program.name} has no actions yet.` : 'No program'}</div>
             )}
             {actions.length > 0 && (
-              <div className="button-grid">
-                {actions.map((a) => (
-                  <div key={a.id} className={`action-cell ${expert ? 'inspectable' : ''}`}>
-                    <button
-                      className="action-button"
-                      disabled={!online || busy}
-                      title={busy ? 'Another action is running' : `${a.name} · ${a.steps.length} step(s)`}
-                      onClick={() => runAction(a)}
-                    >
-                      {a.name}
-                    </button>
-                    {expert && (
+              <ul className="run-list">
+                {actions.map((a) => {
+                  const running = busy && actionRun?.actionId === a.id
+                  const custom = config.functions.some((f) => f.id === a.id)
+                  const meta = running ? 'Running…' : custom ? 'Custom action' : `${a.steps.length} step${a.steps.length === 1 ? '' : 's'}`
+                  return (
+                    <li key={a.id} className={`run-item ${expert ? 'inspectable' : ''} ${running ? 'running' : ''}`}>
                       <button
-                        className="inspect-button"
-                        title={`Edit ${a.name}`}
-                        aria-label={`Edit ${a.name}`}
-                        onClick={() => setInspected({ kind: 'action', id: a.id })}
+                        className="run-button"
+                        disabled={!online || busy}
+                        title={!online ? 'The device is not online' : busy ? 'Another action is running' : `Run ${a.name}`}
+                        onClick={() => runAction(a)}
                       >
-                        <EditIcon size={14} />
+                        <span className="run-icon">
+                          <PlayIcon size={12} />
+                        </span>
+                        <span className="run-name">{a.name}</span>
+                        <span className="run-meta">{meta}</span>
                       </button>
-                    )}
-                  </div>
-                ))}
-              </div>
+                      {expert && (
+                        <button
+                          className="icon-button inspect-button"
+                          title={`Edit ${a.name}`}
+                          aria-label={`Edit ${a.name}`}
+                          onClick={() => setInspected({ kind: 'action', id: a.id })}
+                        >
+                          <EditIcon size={14} />
+                        </button>
+                      )}
+                    </li>
+                  )
+                })}
+              </ul>
             )}
             {actionRun && <RunView run={actionRun} />}
           </section>
 
           <section>
             <h4>Commands</h4>
-            <div className="button-grid">
+            <ul className="run-list">
               {buttons.map((b) => (
-                <button
-                  key={b.id}
-                  className={b.confirm ? 'danger' : ''}
-                  disabled={!online}
-                  title={`${b.target === 'terminal' ? 'Types into terminal' : 'Runs in background'}: ${b.command}`}
-                  onClick={() => press(b)}
-                >
-                  {b.label}
-                  <span className="tag">{b.target === 'terminal' ? 'term' : b.sudo ? 'sudo' : 'exec'}</span>
-                </button>
+                <li key={b.id} className="run-item">
+                  <button
+                    className={`run-button ${b.confirm ? 'asks' : ''}`}
+                    disabled={!online}
+                    title={`${b.target === 'terminal' ? 'Types into the terminal' : 'Runs in the background'}: ${b.command}`}
+                    onClick={() => press(b)}
+                  >
+                    <span className="run-icon">{b.target === 'terminal' ? <TerminalIcon size={14} /> : <PlayIcon size={12} />}</span>
+                    <span className="run-name">{b.label}</span>
+                    <span className="run-meta">{b.target === 'terminal' ? 'terminal' : b.sudo ? 'as root' : 'background'}</span>
+                  </button>
+                </li>
               ))}
-            </div>
+            </ul>
             <form
               className="adhoc"
               onSubmit={(e) => {
@@ -478,5 +444,5 @@ function InspectDialog(props: {
   if ('check' in found)
     return found.check ? <CheckDialog config={config} statuses={statuses} check={found.check} onSave={onSave} onClose={onClose} /> : null
   if (found.fn) return <CustomActionDialog config={config} statuses={statuses} fn={found.fn} onSave={onSave} onClose={onClose} />
-  return found.action ? <ActionDialog config={config} action={found.action} onSave={onSave} onClose={onClose} /> : null
+  return found.action ? <ActionDialog config={config} statuses={statuses} action={found.action} onSave={onSave} onClose={onClose} /> : null
 }

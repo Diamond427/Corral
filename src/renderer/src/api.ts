@@ -1,8 +1,8 @@
-import type { DeviceStatus, JetsonApi } from '../../shared/types'
+import type { DeviceStatus, AppApi } from '../../shared/types'
 
 declare global {
   interface Window {
-    api: JetsonApi
+    api: AppApi
   }
 }
 

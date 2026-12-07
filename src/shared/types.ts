@@ -67,6 +67,8 @@ export interface CoreCheck {
   code?: string
   /** script: variables for the code; each one's `default` is its value. */
   params?: ActionParam[]
+  /** A check of its own: the action or custom action offered as "Fix" when it fails. */
+  fixActionId?: string
 }
 
 /** Includes another check, by id, so it can be shared between checks. */
@@ -84,6 +86,8 @@ export interface CheckGroup {
   id: string
   name: string
   items: CheckPart[]
+  /** The action or custom action offered as "Fix" when it fails. */
+  fixActionId?: string
 }
 
 /** An entry on the Checks page. */
@@ -217,6 +221,8 @@ export interface ActionRun {
   steps: StepRun[]
   /** Set while a stop is waiting for the current step. */
   stopping?: boolean
+  /** A run of an unsaved draft from the action dialog's Test tab: not the device's latest run, not in history. */
+  test?: boolean
 }
 
 export type CheckState = 'pass' | 'fail' | 'error' | 'running'
@@ -261,6 +267,61 @@ export interface UsageHistory {
 
 export const HISTORY_LIMIT = 10
 
+/**
+ * A column of a campaign table: a check or an action (or custom action) with the action's parameter values, or a
+ * text column (`input`) whose cells the user types into.
+ */
+export interface CampaignColumn {
+  id: string
+  kind: UsageKind | 'input'
+  /** The check or action; '' for a text column. */
+  refId: string
+  /** A text column's title. */
+  name?: string
+  params?: Record<string, string>
+}
+
+export type CellState = 'queued' | 'running' | 'pass' | 'fail' | 'error' | 'stopped' | 'skipped'
+
+export interface CampaignCell {
+  state: CellState
+  /** When it finished (or was queued). */
+  at: number
+  message?: string
+  tookMs?: number
+}
+
+/**
+ * A table of devices (rows) and checks, actions or text (columns), run cell by cell. Rows and columns whose device
+ * or check/action was removed stay stored but are not shown.
+ */
+export interface CampaignTable {
+  id: string
+  name: string
+  deviceIds: string[]
+  columns: CampaignColumn[]
+  /** Results by `cellKey(deviceId, columnId)`; owned by the main process (a save from the renderer keeps them). */
+  cells: Record<string, CampaignCell>
+  /** What was typed into text columns, by `cellKey`. */
+  values: Record<string, string>
+}
+
+/** A named set of tables; kept in campaigns.json. */
+export interface Campaign {
+  id: string
+  name: string
+  tables: CampaignTable[]
+}
+
+export const cellKey = (deviceId: string, columnId: string): string => `${deviceId}/${columnId}`
+
+/** Which cells of which table: the target of a campaign run, stop or clear. */
+export interface CampaignCells {
+  campaignId: string
+  tableId: string
+  cells: { deviceId: string; columnId: string }[]
+}
+
 export interface ProbeResult {
   actual?: string
   error?: string
@@ -270,7 +331,7 @@ export interface AppConfig {
   pollIntervalMs: number
   /** Show instructions, examples and long placeholders. */
   verbose: boolean
-  /** Shows developer tools in Settings, such as mock Jetsons. */
+  /** Shows developer tools in Settings, such as mock devices. */
   developerMode: boolean
   /** Shows the Programs, Checks and Actions pages and lets the device screen open checks and actions for editing. */
   expertMode: boolean
@@ -313,7 +374,7 @@ export interface RemoteFileHead {
   truncated: boolean
 }
 
-/** Fake Jetsons served by the app itself (developer mode), on 127.0.0.N. */
+/** Fake devices served by the app itself (developer mode), on 127.0.0.N. */
 export interface MockStatus {
   running: boolean
   hosts: { host: string; port: number }[]
@@ -345,12 +406,14 @@ export interface ExecResult {
   error?: string
 }
 
-export interface JetsonApi {
+export interface AppApi {
   vaultState(): Promise<VaultState>
   createVault(master: string): Promise<void>
   unlockVault(master: string): Promise<boolean>
   lockVault(): Promise<void>
   changeMaster(current: string, next: string): Promise<boolean>
+  /** Checks the master password; when right, the next config save may turn expert mode on. */
+  verifyMaster(master: string): Promise<boolean>
   resetVault(): Promise<void>
   getConfig(): Promise<AppConfig>
   saveConfig(config: AppConfig): Promise<AppConfig>
@@ -363,6 +426,8 @@ export interface JetsonApi {
   runChecks(deviceId?: string): Promise<void>
   /** Measures a core check's current value on a device without judging it, to capture the expected value. */
   probeCheck(deviceId: string, check: CoreCheck): Promise<ProbeResult>
+  /** Runs one core check (saved or not) on a device, without recording it. */
+  testCheck(deviceId: string, check: CoreCheck): Promise<CheckResult>
   forgetHostKey(deviceId: string): Promise<void>
   /** Lists a device folder over SFTP (`~` and `~/x` = login home). */
   listFiles(deviceId: string, dir: string): Promise<RemoteListing>
@@ -397,6 +462,11 @@ export interface JetsonApi {
   onShellExit(cb: (sessionId: string, reason: string) => void): () => void
   /** Rejects if an action is already running on that device. */
   runAction(deviceId: string, actionId: string, params?: Record<string, string>): Promise<void>
+  /**
+   * Runs an unsaved action as it is in its dialog; returns the run id. Updates arrive through `onActionRun` with
+   * `test` set. Rejects if an action is already running on that device.
+   */
+  testAction(deviceId: string, action: Action, params?: Record<string, string>): Promise<string>
   /** Stops after the current step. */
   stopAction(runId: string): Promise<void>
   /** The latest run on each device. */
@@ -405,6 +475,21 @@ export interface JetsonApi {
   /** Runs a function (saved or not) once on a device; `strict` judges it as a custom check (true or false only). */
   testFunction(deviceId: string, fn: JsFunction, args: Record<string, string>, strict?: boolean): Promise<FunctionTestResult>
   getHistory(kind: UsageKind, id: string): Promise<UsageHistory>
+  getCampaigns(): Promise<Campaign[]>
+  /** Saves names, rows and columns; the stored cell results are kept (except for removed rows and columns). */
+  saveCampaigns(campaigns: Campaign[]): Promise<Campaign[]>
+  /**
+   * Queues cells of a campaign table (each device runs its cells one at a time, devices in parallel). Within one
+   * call, a failed cell skips the device's later cells.
+   */
+  runCampaign(target: CampaignCells): Promise<void>
+  /** Runs a failed check cell's fix action, then the check again. */
+  fixCampaignCell(target: CampaignCells, params?: Record<string, string>): Promise<void>
+  /** Drops queued cells and stops running actions of a table. */
+  stopCampaign(campaignId: string, tableId: string): Promise<void>
+  /** Clears results of a table; with cells, only those. */
+  clearCampaign(campaignId: string, tableId: string, cells?: { deviceId: string; columnId: string }[]): Promise<void>
+  onCampaign(cb: (campaign: Campaign) => void): () => void
   mockStatus(): Promise<MockStatus>
   /** Rejects if an address is taken; nothing is left running then. */
   startMocks(count: number, port: number, password: string): Promise<MockStatus>

@@ -34,17 +34,23 @@ export function reachesAction(fromId: string, toId: string, index: ActionIndex, 
   return !!index.get(fromId)?.steps.some((s) => s.kind === 'call' && reachesAction(s.actionId, toId, index, seen))
 }
 
-export function actionUsers(id: string, catalog: Catalog): { actions: Action[]; programs: Program[] } {
+export function actionUsers(id: string, catalog: Catalog): { actions: Action[]; programs: Program[]; fixes: Check[] } {
   return {
     actions: catalog.actions.filter((a) => a.steps.some((s) => s.kind === 'call' && s.actionId === id)),
-    programs: catalog.programs.filter((p) => p.actionIds.includes(id))
+    programs: catalog.programs.filter((p) => p.actionIds.includes(id)),
+    fixes: catalog.checks.filter((c) => c.fixActionId === id)
   }
 }
 
-/** Removes an action and every call to it. */
+/** Checks no longer offer `id` (an action or custom action) as their fix. */
+export const withoutFix = (checks: Check[], id: string): Check[] =>
+  checks.map((c) => (c.fixActionId === id ? { ...c, fixActionId: undefined } : c))
+
+/** Removes an action, every call to it and its use as a fix. */
 export function withoutAction(catalog: Catalog, id: string): Catalog {
   return {
     ...catalog,
+    checks: withoutFix(catalog.checks, id),
     actions: catalog.actions
       .filter((a) => a.id !== id)
       .map((a) => ({ ...a, steps: a.steps.filter((s) => s.kind !== 'call' || s.actionId !== id) })),

@@ -34,7 +34,7 @@ export default function TitleBar({ tabs, activeTab = null, online, offline, onHo
           onClick={onHome}
         >
           <AppIcon size={18} />
-          <span className="home-tab-label">Jetson Manager</span>
+          <span className="home-tab-label">Corral</span>
         </div>
         {tabs?.map((t) => (
           <div

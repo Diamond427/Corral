@@ -12,7 +12,7 @@ import {
 } from '../shared/actionTree'
 import { coreLabel, formatBytes, indexChecks, leaves, uniqueLeaves, type Catalog } from '../shared/checkTree'
 import { FUNCTION_TIMEOUT_SEC, programActions } from '../shared/functionTree'
-import type { ActionRun, AppConfig, Check, CheckResult, CoreAction, DeviceConfig, FunctionStep, StepRun } from '../shared/types'
+import type { Action, ActionRun, AppConfig, Check, CheckResult, CoreAction, DeviceConfig, FunctionStep, StepRun } from '../shared/types'
 import { runCore, type CoreRunner } from './checks'
 import type { DeviceManager } from './devices'
 import { judge, type FunctionRunner } from './functions'
@@ -35,6 +35,8 @@ interface Active {
   stop: boolean
   /** Ends the current step now, when it is a function. */
   cancel?: () => void
+  /** Called with the final run. */
+  done?: ((run: ActionRun) => void)[]
 }
 
 const tail = (s: string): string => (s.length > MAX_OUTPUT ? '…' + s.slice(-MAX_OUTPUT) : s)
@@ -94,19 +96,37 @@ export class ActionRunner {
     a.cancel?.()
   }
 
-  /** Starts the action and returns; progress arrives through `emit`. */
-  run(deviceId: string, actionId: string, given: Record<string, string>): void {
-    const device = this.devices.find((d) => d.id === deviceId)
+  /** Starts the action and returns its run id; progress arrives through `emit`. */
+  run(deviceId: string, actionId: string, given: Record<string, string>): string {
     const action = programActions(this.catalog).find((a) => a.id === actionId)
-    if (!device || !action) throw new Error('This device or action no longer exists.')
+    if (!action) throw new Error('This device or action no longer exists.')
+    return this.start(deviceId, action, this.catalog, given, false)
+  }
+
+  /** Resolves with the final run once it ends. */
+  finished(runId: string): Promise<ActionRun> {
+    const a = [...this.active.values()].find((x) => x.run.runId === runId)
+    if (!a) return Promise.reject(new Error('This run is not running.'))
+    return new Promise((resolve) => (a.done ??= []).push(resolve))
+  }
+
+  /** Runs an unsaved action from its dialog; returns the run id. */
+  test(deviceId: string, draft: Action, given: Record<string, string>): string {
+    const catalog = { ...this.catalog, actions: [...this.catalog.actions.filter((a) => a.id !== draft.id), draft] }
+    return this.start(deviceId, draft, catalog, given, true)
+  }
+
+  private start(deviceId: string, action: Action, catalog: Catalog, given: Record<string, string>, test: boolean): string {
+    const device = this.devices.find((d) => d.id === deviceId)
+    if (!device) throw new Error('This device or action no longer exists.')
     if (this.active.has(deviceId)) throw new Error('An action is already running on this device.')
     const values: Record<string, string> = {}
-    for (const p of actionParams(action, this.catalog)) {
+    for (const p of actionParams(action, catalog)) {
       const value = Object.hasOwn(given, p.name) ? String(given[p.name]) : (p.default ?? '')
       if (p.required && !value.trim()) throw new Error(`Enter a value for ${paramLabel(p)}.`)
       values[p.name] = value
     }
-    const steps = flattenAction(action, this.catalog).map((s): FlatStep => {
+    const steps = flattenAction(action, catalog).map((s): FlatStep => {
       if ('action' in s) return { label: fillParams(s.label, values), action: fillStep(s.action, values) }
       if ('fn' in s) {
         const args = Object.fromEntries(Object.entries(s.fn.args).map(([k, v]) => [k, fillParams(v, values)]))
@@ -120,24 +140,26 @@ export class ActionRunner {
       run: {
         runId: randomUUID(),
         deviceId,
-        actionId,
+        actionId: action.id,
         name: action.name,
         state: 'running',
         startedAt: Date.now(),
         params: hasParams ? values : undefined,
         steps: steps.map(
           (s): StepRun => ({ label: s.label, type: 'check' in s ? 'check' : 'fn' in s ? 'function' : s.action.type, state: 'pending' })
-        )
+        ),
+        test: test || undefined
       }
     }
     this.active.set(deviceId, active)
     this.publish(active, {})
     void this.execute(active, steps, device)
+    return active.run.runId
   }
 
   private publish(a: Active, patch: Partial<ActionRun>): void {
     a.run = { ...a.run, ...patch }
-    this.latest.set(a.run.deviceId, a.run)
+    if (!a.run.test) this.latest.set(a.run.deviceId, a.run)
     this.emit(a.run)
   }
 
@@ -164,7 +186,7 @@ export class ActionRunner {
         const step = steps[i]
         outcome =
           'check' in step
-            ? await this.check(device, step.check, a.run.name)
+            ? await this.check(device, step.check, a.run.test ? undefined : a.run.name)
             : 'fn' in step
               ? await this.callFunction(a, device, step.fn)
               : await this.act(device, step.action, progress)
@@ -180,6 +202,8 @@ export class ActionRunner {
     const finished = a.run.steps.map((s): StepRun => (s.state === 'pending' ? { ...s, state: 'skipped' } : s))
     this.publish(a, { state, steps: finished, finishedAt: Date.now(), stopping: undefined })
     this.active.delete(device.id)
+    for (const resolve of a.done ?? []) resolve(a.run)
+    if (a.run.test) return
     const failedAt = finished.findIndex((s) => s.state === 'fail')
     const failed = finished[failedAt]
     this.history.record('action', a.run.actionId, {
@@ -196,7 +220,8 @@ export class ActionRunner {
     })
   }
 
-  private async check(device: DeviceConfig, check: Check, via: string): Promise<Outcome> {
+  /** Without `via` (a test run) the results are not recorded. */
+  private async check(device: DeviceConfig, check: Check, via?: string): Promise<Outcome> {
     const cores = uniqueLeaves(leaves(check, indexChecks(this.catalog.checks))).map((l) => l.core)
     if (cores.length === 0) return { ok: true, message: 'Nothing to check' }
     const startedAt = Date.now()
@@ -211,7 +236,7 @@ export class ActionRunner {
       if (r.state === 'pass') passed++
       else failure ??= `${coreLabel(core)}: ${r.message ?? r.state}`
     }
-    this.history.recordChecks(device, results, startedAt, via)
+    if (via) this.history.recordChecks(device, results, startedAt, via)
     return { ok: !failure, message: failure ?? `${passed}/${cores.length} passed`, output: lines.join('\n') }
   }
 

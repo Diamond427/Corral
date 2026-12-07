@@ -251,6 +251,9 @@ a {
   gap: 6px;
   align-items: center;
 }
+.row > select {
+  flex-shrink: 0;
+}
 .nowrap {
   white-space: nowrap;
 }
@@ -426,7 +429,41 @@ a {
 .sidebar nav button svg {
   flex-shrink: 0;
 }
+/* Campaigns listed under their menu entry, indented to its label. */
+.sidebar .nav-children {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  max-height: 40vh;
+  overflow-y: auto;
+}
+.sidebar nav button.nav-child {
+  min-height: 28px;
+  gap: 8px;
+  padding: 4px 10px;
+  margin-left: 32px;
+  font-size: var(--fs-sm);
+}
+.sidebar nav button.nav-child.active {
+  background: var(--panel-2);
+  font-weight: 600;
+}
+.sidebar nav button.nav-child.active::before {
+  left: -5px;
+}
+.nav-child-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.nav-child .dot {
+  flex-shrink: 0;
+}
 @media (max-width: 960px) {
+  .sidebar .nav-children {
+    display: none;
+  }
   .sidebar {
     width: 56px;
     padding: 12px 8px;
@@ -1349,14 +1386,6 @@ textarea.step-command {
   flex: 1;
   min-width: 0;
 }
-.button-grid .action-button {
-  display: block;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  text-align: center;
-  border-color: var(--accent-dim);
-}
 .run {
   margin-top: 12px;
   padding: 10px 12px;
@@ -1513,33 +1542,98 @@ pre.output {
   background: var(--accent);
 }
 
-/* Expert mode: an edit button joined to each action button. */
-.action-cell {
+/* Device screen: action and command buttons as one-line rows; expert mode adds an edit button on hover. */
+.run-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.run-item {
+  position: relative;
   display: flex;
   min-width: 0;
 }
-.action-cell .action-button {
+.run-button {
   flex: 1;
   min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 0 10px;
+  text-align: left;
+  background: var(--panel-2);
+  border-color: transparent;
 }
-.action-cell.inspectable .action-button {
-  border-top-right-radius: 0;
-  border-bottom-right-radius: 0;
+.run-button:hover:not(:disabled) {
+  background: var(--hover);
+  border-color: var(--border-strong);
 }
-.action-cell .inspect-button {
+.run-icon {
   flex-shrink: 0;
-  width: 30px;
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  color: var(--accent);
+}
+.run-button.asks .run-icon {
+  background: color-mix(in srgb, var(--warn) 16%, transparent);
+  color: var(--warn);
+}
+.run-button:disabled .run-icon {
+  background: var(--hover);
+  color: var(--faint);
+}
+.run-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.run-meta {
+  flex-shrink: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--fs-xs);
+  color: var(--faint);
+}
+.run-item.running .run-meta {
+  color: var(--warn);
+}
+.run-item.inspectable .run-button {
+  padding-right: 40px;
+}
+.run-item .inspect-button {
+  position: absolute;
+  right: 4px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 28px;
+  height: 24px;
+  min-height: 0;
   padding: 0;
   display: grid;
   place-items: center;
-  margin-left: -1px;
-  border-top-left-radius: 0;
-  border-bottom-left-radius: 0;
-  border-color: var(--accent-dim);
+  border-color: transparent;
+  background: transparent;
   color: var(--muted);
+  opacity: 0;
 }
-.action-cell .inspect-button:hover {
+.run-item:hover .inspect-button,
+.run-item .inspect-button:focus-visible {
+  opacity: 1;
+}
+.run-item .inspect-button:hover {
   color: var(--text);
+  background: var(--panel);
 }
 
 /* Device screen toggles (left: files, right: checks/actions panel). */
@@ -1777,22 +1871,6 @@ pre.output {
   text-transform: none;
   letter-spacing: 0;
 }
-.button-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(130px, 1fr));
-  gap: 8px;
-}
-.button-grid button {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  gap: 6px;
-  text-align: left;
-}
-.tag {
-  font-size: 10px;
-  color: var(--muted);
-}
 .adhoc {
   display: flex;
   gap: 6px;
@@ -1983,4 +2061,368 @@ label.inline input:is([type='checkbox'], [type='radio']) {
 }
 .bulk .row input {
   flex: 1;
+}
+
+/* Campaigns: devices × checks/actions table. */
+.settings.campaigns {
+  max-width: none;
+}
+/* The narrow window's sidebar has no room for the campaign list, so the page offers a menu instead. */
+.campaign-switch {
+  display: none;
+  flex-shrink: 0;
+}
+@media (max-width: 960px) {
+  .campaign-switch {
+    display: block;
+  }
+}
+.campaign-main {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.campaign-head,
+.campaign-table-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.campaign-head h3 {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: var(--fs-lg);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.campaign-table-panel {
+  margin: 0;
+  min-width: 0;
+}
+.campaign-table-head {
+  margin-bottom: 10px;
+}
+.campaign-table-head h4 {
+  margin: 0 auto 0 0;
+  font-size: var(--fs);
+  font-weight: 600;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.campaign-table-head button {
+  height: 28px;
+  min-height: 0;
+}
+.campaign-toolbar {
+  margin-bottom: 12px;
+}
+.check:has(.check-fix) {
+  grid-template-columns: 16px 1fr auto auto;
+}
+.check-fix {
+  grid-column: 3;
+  grid-row: 1;
+  align-self: center;
+  height: 22px;
+  min-height: 0;
+  padding: 0 10px;
+  color: var(--accent);
+  font-size: var(--fs-xs);
+}
+.check:has(.check-fix) .inspect-button {
+  grid-column: 4;
+}
+.cell-wrap {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.cell-wrap .cell {
+  flex: 1;
+  min-width: 0;
+}
+.cell-fix {
+  height: 30px;
+  min-height: 0;
+  padding: 0 10px;
+  flex-shrink: 0;
+  color: var(--accent);
+  font-size: var(--fs-sm);
+}
+.cell-input {
+  width: 100%;
+  min-width: 120px;
+  max-width: 220px;
+  height: 30px;
+  font-size: var(--fs-sm);
+  border-color: transparent;
+  background: transparent;
+}
+.cell-input:hover {
+  border-color: var(--border);
+}
+.cell-input:focus {
+  border-color: var(--accent);
+  background: var(--bg);
+}
+.text-badge {
+  background: color-mix(in srgb, var(--muted) 18%, transparent);
+  color: var(--muted);
+}
+.campaign-summary {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.campaign-scroll {
+  overflow: auto;
+  max-height: calc(100vh - var(--titlebar-h) - 220px);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--panel);
+}
+.campaign-table {
+  border-collapse: separate;
+  border-spacing: 0;
+  font-size: var(--fs-sm);
+}
+.campaign-table th,
+.campaign-table td {
+  padding: 4px;
+  border-bottom: 1px solid var(--border);
+  border-right: 1px solid var(--border);
+  vertical-align: middle;
+  text-align: left;
+  font-weight: normal;
+}
+.campaign-table thead th {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: var(--panel-2);
+}
+.campaign-table th.corner,
+.campaign-table th.row-head,
+.campaign-table th.add-row {
+  position: sticky;
+  left: 0;
+  z-index: 1;
+  background: var(--panel-2);
+  width: 200px;
+  min-width: 160px;
+  max-width: 220px;
+}
+.campaign-table thead th.corner {
+  z-index: 3;
+  color: var(--muted);
+  font-size: var(--fs-xs);
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  padding-left: 12px;
+}
+.campaign-table tbody tr:last-child > * {
+  border-bottom: none;
+}
+.campaign-table tr > :last-child {
+  border-right: none;
+}
+.col-head {
+  min-width: 150px;
+  max-width: 220px;
+}
+.col-head-row,
+.row-head-inner {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+.col-name {
+  flex: 1;
+  min-width: 0;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding-left: 4px;
+}
+.col-sub {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 3px;
+  padding-left: 4px;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--muted);
+  font-size: var(--fs-xs);
+}
+.row-head-inner {
+  padding-left: 8px;
+}
+.row-name {
+  font-weight: 600;
+  white-space: nowrap;
+}
+.row-program {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.campaign-table .icon-button {
+  width: 24px;
+  height: 24px;
+  min-height: 0;
+  padding: 0;
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  border-color: transparent;
+  background: transparent;
+  color: var(--muted);
+  opacity: 0;
+}
+.campaign-table .head-run {
+  color: var(--accent);
+}
+.campaign-table th:hover .icon-button,
+.campaign-table .icon-button:focus-visible {
+  opacity: 1;
+}
+.campaign-table .icon-button:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+.campaign-table .head-remove:hover {
+  color: var(--crit);
+}
+.campaign-menu {
+  margin-top: 0;
+}
+.campaign-menu > button {
+  height: 28px;
+  min-height: 0;
+  border-style: dashed;
+  background: transparent;
+  color: var(--muted);
+  white-space: nowrap;
+}
+.campaign-menu > button:hover {
+  color: var(--text);
+}
+.campaign-menu .menu {
+  position: fixed;
+  width: 280px;
+  max-height: none;
+  z-index: 50;
+}
+.campaign-menu .menu > button {
+  flex-shrink: 0;
+  align-items: center;
+}
+.campaign-menu .menu > button > :first-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.menu-sep {
+  height: 1px;
+  margin: 4px 0;
+  background: var(--border);
+  flex-shrink: 0;
+}
+.add-col {
+  min-width: 110px;
+}
+.add-row {
+  padding: 6px 4px 6px 8px !important;
+}
+.cell {
+  width: 100%;
+  height: 30px;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 8px;
+  border-color: transparent;
+  background: transparent;
+  text-align: left;
+  font-size: var(--fs-sm);
+  max-width: 220px;
+}
+.cell:hover:not(:disabled) {
+  background: var(--hover);
+  border-color: var(--border-strong);
+}
+.cell:disabled {
+  opacity: 1;
+  cursor: default;
+}
+.cell-icon {
+  flex-shrink: 0;
+  width: 14px;
+  display: grid;
+  place-items: center;
+  font-weight: 700;
+}
+.cell-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cell.none {
+  color: var(--faint);
+}
+.cell.none .cell-icon {
+  color: var(--accent);
+  opacity: 0;
+}
+.cell.none:hover .cell-icon {
+  opacity: 1;
+}
+.cell.pass {
+  background: color-mix(in srgb, var(--ok) 10%, transparent);
+}
+.cell.pass .cell-icon {
+  color: var(--ok);
+}
+.cell.pass .cell-text {
+  color: var(--muted);
+}
+.cell.fail,
+.cell.error {
+  background: color-mix(in srgb, var(--crit) 12%, transparent);
+}
+.cell.fail .cell-icon,
+.cell.error .cell-icon,
+.cell.fail .cell-text {
+  color: #ff9d96;
+}
+.cell.error .cell-text {
+  color: var(--warn);
+}
+.cell.running,
+.cell.queued {
+  background: color-mix(in srgb, var(--warn) 10%, transparent);
+  color: var(--warn);
+}
+.cell.queued {
+  color: var(--muted);
+}
+.cell.stopped,
+.cell.skipped {
+  color: var(--muted);
 }

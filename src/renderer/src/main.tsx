@@ -6,6 +6,6 @@ import App from './App'
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
-    {window.api ? <App /> : <div className="loading">Open this page through the Jetson Manager app, not a browser.</div>}
+    {window.api ? <App /> : <div className="loading">Open this page through the Corral app, not a browser.</div>}
   </StrictMode>
 )

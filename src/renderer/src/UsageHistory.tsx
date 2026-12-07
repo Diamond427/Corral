@@ -63,7 +63,7 @@ function assignedDevices(kind: UsageKind, id: string, config: AppConfig): Device
   })
 }
 
-/** "Last used on each Jetson" and the last runs of one check or action. */
+/** "Last used on each device" and the last runs of one check or action. */
 export default function UsageHistoryView({ kind, id, config }: { kind: UsageKind; id: string; config: AppConfig }): React.JSX.Element {
   const [history, setHistory] = useState<UsageHistory | null>(null)
   const [now, setNow] = useState(Date.now())
@@ -98,19 +98,19 @@ export default function UsageHistoryView({ kind, id, config }: { kind: UsageKind
           ) : (
             <>Every run of this action from a device screen is recorded.</>
           )}{' '}
-          The last {HISTORY_LIMIT} runs are kept, plus the latest run on each Jetson. Jetsons whose program has this {what}{' '}
+          The last {HISTORY_LIMIT} runs are kept, plus the latest run on each device. Devices whose program has this {what}{' '}
           but never ran it show "Never". History is saved in <code>history.json</code> in the config folder.
         </p>
       </Hint>
 
-      <h4 className="dialog-section">Last used on each Jetson</h4>
+      <h4 className="dialog-section">Last used on each device</h4>
       {history.lastByDevice.length === 0 && never.length === 0 ? (
-        <div className="muted small">Not used on any Jetson yet.</div>
+        <div className="muted small">Not used on any device yet.</div>
       ) : (
         <table className="table usage-table">
           <thead>
             <tr>
-              <th>Jetson</th>
+              <th>Device</th>
               <th>Last used</th>
               <th>Result</th>
               <th>Details</th>
@@ -155,7 +155,7 @@ export default function UsageHistoryView({ kind, id, config }: { kind: UsageKind
           <thead>
             <tr>
               <th>When</th>
-              <th>Jetson</th>
+              <th>Device</th>
               <th>Result</th>
               <th>Took</th>
               <th>Details</th>

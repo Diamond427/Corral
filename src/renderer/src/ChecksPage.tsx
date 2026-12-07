@@ -33,6 +33,7 @@ import Fab from './Fab'
 import { JsCodeFrame, TryIt } from './CustomActionDialog'
 import FunctionArgs from './FunctionArgs'
 import Modal from './Modal'
+import { CheckTest } from './TestPanels'
 import UsageHistoryView, { DialogTabs } from './UsageHistory'
 import { Hint, usePlaceholder } from './verbose'
 
@@ -244,7 +245,7 @@ export function CheckDialog(props: {
   const dirty = JSON.stringify(draft) !== JSON.stringify(initial)
   const kind = kindOf(draft)
   const script = draft.kind === 'core' && draft.type === 'script' ? draft : null
-  const tab = !script && (chosenTab === 'code' || chosenTab === 'test') ? 'edit' : chosenTab
+  const tab = !script && chosenTab === 'code' ? 'edit' : chosenTab
   const tabs: [Tab, string][] = [
     ...(script
       ? ([
@@ -252,9 +253,14 @@ export function CheckDialog(props: {
           ['code', 'Code'],
           ['test', 'Test']
         ] as [Tab, string][])
-      : ([['edit', 'Edit']] as [Tab, string][])),
+      : ([
+          ['edit', 'Edit'],
+          ['test', 'Test']
+        ] as [Tab, string][])),
     ...(original ? ([['history', 'History']] as [Tab, string][]) : [])
   ]
+  // The name doesn't matter for a test run.
+  const testProblem = script ? null : validate({ ...draft, name: draft.name.trim() || 'This check' }, [], config.functions)
   const paramNames = (script?.params ?? []).map((p) => p.name.trim()).filter(Boolean)
 
   const update = (next: Check): void => {
@@ -312,7 +318,7 @@ export function CheckDialog(props: {
       title={original ? `Edit ${original.name}` : 'Add a check'}
       onClose={close}
       onSave={() => save(true)}
-      head={tabs.length > 1 && <DialogTabs value={tab} onChange={setTab} tabs={tabs} />}
+      head={<DialogTabs value={tab} onChange={setTab} tabs={tabs} />}
       foot={
         <>
           {error && <span className="msg-error small dialog-error">{error}</span>}
@@ -348,6 +354,11 @@ export function CheckDialog(props: {
           </div>
         </>
       )}
+      {!script && (
+        <div className="tab-panel" hidden={tab !== 'test'}>
+          <CheckTest check={draft} others={others} online={onlineDevices} problem={testProblem} />
+        </div>
+      )}
       <div className="tab-panel" hidden={tab !== 'edit'}>
         <div className="form-grid wide">
           <label>Name</label>
@@ -362,7 +373,12 @@ export function CheckDialog(props: {
           {original ? (
             <span>{KIND_LABEL[kind]}</span>
           ) : (
-            <select value={kind} onChange={(e) => update(newCheck(e.target.value as Kind, draft.name, draft.id))}>
+            <select
+              value={kind}
+              onChange={(e) =>
+                update({ ...newCheck(e.target.value as Kind, draft.name, draft.id), fixActionId: draft.fixActionId })
+              }
+            >
               <option value="checksum">Checksum check</option>
               <option value="fileCount">File count check</option>
               <option value="fileSize">File size check</option>
@@ -371,6 +387,36 @@ export function CheckDialog(props: {
               <option value="group">Group of checks</option>
             </select>
           )}
+          <label>Fix with</label>
+          <div className="row">
+            <select
+              value={draft.fixActionId ?? ''}
+              onChange={(e) => update({ ...draft, fixActionId: e.target.value || undefined })}
+            >
+              <option value="">No fix</option>
+              {config.actions.length > 0 && (
+                <optgroup label="Actions">
+                  {config.actions.map((a) => (
+                    <option key={a.id} value={a.id}>
+                      {a.name}
+                    </option>
+                  ))}
+                </optgroup>
+              )}
+              {config.functions.length > 0 && (
+                <optgroup label="Custom actions">
+                  {config.functions.map((f) => (
+                    <option key={f.id} value={f.id}>
+                      {f.name}
+                    </option>
+                  ))}
+                </optgroup>
+              )}
+            </select>
+            <Hint>
+              <span className="muted small">offered as a Fix button when this check fails; it runs only when you press it</span>
+            </Hint>
+          </div>
         </div>
 
         {script ? (

@@ -4,17 +4,21 @@ import type { Action, ActionParam } from '../../shared/types'
 import Modal from './Modal'
 import { Hint } from './verbose'
 
-/** Values entered last time for each action, so running it on the next Jetson starts with them. */
+/** Values entered last time for each action, so running it on the next device starts with them. */
 const lastValues = new Map<string, Record<string, string>>()
 
 export default function RunParamsDialog(props: {
   action: Action
   params: ActionParam[]
   deviceName: string
+  /** Replaces "Run <action> on <device>". */
+  title?: string
+  /** Replaces "Run". */
+  okLabel?: string
   onRun(values: Record<string, string>): void
   onClose(): void
 }): React.JSX.Element {
-  const { action, params, deviceName, onRun, onClose } = props
+  const { action, params, deviceName, title, okLabel, onRun, onClose } = props
   const [values, setValues] = useState<Record<string, string>>(() => {
     const last = lastValues.get(action.id) ?? {}
     return Object.fromEntries(params.map((p) => [p.name, last[p.name] ?? p.default ?? '']))
@@ -37,7 +41,7 @@ export default function RunParamsDialog(props: {
   return (
     <Modal
       className="compact run-params-dialog"
-      title={`Run ${action.name} on ${deviceName}`}
+      title={title ?? `Run ${action.name} on ${deviceName}`}
       onClose={onClose}
       foot={
         <>
@@ -45,7 +49,7 @@ export default function RunParamsDialog(props: {
           <div className="spacer" />
           <button onClick={onClose}>Cancel</button>
           <button className="primary" onClick={run}>
-            Run
+            {okLabel ?? 'Run'}
           </button>
         </>
       }

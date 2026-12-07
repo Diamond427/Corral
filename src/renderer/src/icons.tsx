@@ -76,6 +76,13 @@ export const ActionsIcon = (p: IconProps): React.JSX.Element => (
   </Stroke>
 )
 
+export const CampaignsIcon = (p: IconProps): React.JSX.Element => (
+  <Stroke {...p}>
+    <rect x="3.5" y="4" width="17" height="16" rx="2" />
+    <path d="M3.5 9.5h17M9 9.5V20M14.8 9.5V20M3.5 14.8h17" />
+  </Stroke>
+)
+
 export const SettingsIcon = (p: IconProps): React.JSX.Element => (
   <Stroke {...p}>
     <circle cx="12" cy="12" r="3" />
@@ -151,6 +158,18 @@ export const EditIcon = (p: IconProps): React.JSX.Element => (
   <Stroke {...p}>
     <path d="M15.5 4.5l4 4L8 20H4v-4z" />
     <path d="M13 7l4 4" />
+  </Stroke>
+)
+
+export const PlayIcon = ({ size = 18 }: IconProps): React.JSX.Element => (
+  <svg viewBox="0 0 24 24" width={size} height={size} aria-hidden="true">
+    <path d="M8 5.5v13a1 1 0 0 0 1.5.86l10.6-6.5a1 1 0 0 0 0-1.72L9.5 4.64A1 1 0 0 0 8 5.5z" fill="currentColor" />
+  </svg>
+)
+
+export const TerminalIcon = (p: IconProps): React.JSX.Element => (
+  <Stroke {...p}>
+    <path d="M5 7l5 5-5 5M12 18h7" />
   </Stroke>
 )
 

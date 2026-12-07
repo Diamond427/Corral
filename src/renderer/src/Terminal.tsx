@@ -87,6 +87,14 @@ export default function Terminal({ deviceId, online, active, ref }: Props): Reac
       return true
     })
     const input = term.onData((d) => sessionRef.current && api.writeShell(sessionRef.current, d))
+    const copyOnRightClick = (e: MouseEvent): void => {
+      e.preventDefault()
+      const text = term.getSelection()
+      if (!text) return
+      void navigator.clipboard.writeText(text)
+      term.clearSelection()
+    }
+    containerRef.current!.addEventListener('contextmenu', copyOnRightClick, true)
 
     const offData = api.onShellData((sid, data) => sid === sessionRef.current && term.write(data))
     const offExit = api.onShellExit((sid, reason) => {
@@ -104,7 +112,9 @@ export default function Terminal({ deviceId, online, active, ref }: Props): Reac
     })
     observer.observe(containerRef.current!)
 
+    const container = containerRef.current!
     return () => {
+      container.removeEventListener('contextmenu', copyOnRightClick, true)
       observer.disconnect()
       offData()
       offExit()

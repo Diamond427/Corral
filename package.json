@@ -1,7 +1,8 @@
 {
-  "name": "jetson-manager",
+  "name": "corral",
   "version": "0.1.0",
-  "description": "Manage up to 30 NVIDIA Jetson devices over SSH",
+  "productName": "Corral",
+  "description": "Manage a fleet of Ubuntu machines over SSH: terminals, files, checks and actions",
   "main": "out/main/index.js",
   "scripts": {
     "dev": "electron-vite dev",
@@ -10,7 +11,7 @@
     "typecheck": "tsc --noEmit",
     "dist": "electron-vite build && electron-builder --win"
   },
-  "author": "Jetson Manager",
+  "author": "Corral",
   "license": "UNLICENSED",
   "type": "commonjs",
   "dependencies": {

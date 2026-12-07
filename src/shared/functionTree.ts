@@ -1,4 +1,4 @@
-import { normalizeParams, paramLabel, paramProblem } from './actionTree'
+import { normalizeParams, paramLabel, paramProblem, withoutFix } from './actionTree'
 import { isObject, newId, str, uniqueName, withoutCheck, type Catalog } from './checkTree'
 import type { Action, Check, CheckGroup, CoreCheck, JsFunction, Program } from './types'
 
@@ -70,8 +70,10 @@ export const programActions = (catalog: Pick<Catalog, 'actions' | 'functions'>):
 
 export function functionUsers(id: string, catalog: Catalog): { checks: Check[]; actions: Action[]; programs: Program[] } {
   return {
-    checks: catalog.checks.filter((c) =>
-      c.kind === 'core' ? usesFn(c, id) : c.items.some((p) => p.kind === 'core' && usesFn(p, id))
+    checks: catalog.checks.filter(
+      (c) =>
+        c.fixActionId === id ||
+        (c.kind === 'core' ? usesFn(c, id) : c.items.some((p) => p.kind === 'core' && usesFn(p, id)))
     ),
     actions: catalog.actions.filter((a) => a.steps.some((s) => s.kind === 'fn' && s.functionId === id)),
     programs: catalog.programs.filter((p) => p.actionIds.includes(id))
@@ -85,7 +87,7 @@ export function withoutFunction(catalog: Catalog, id: string): Catalog {
     functions: catalog.functions.filter((f) => f.id !== id),
     actions: catalog.actions.map((a) => ({ ...a, steps: a.steps.filter((s) => s.kind !== 'fn' || s.functionId !== id) })),
     programs: catalog.programs.map((p) => ({ ...p, actionIds: p.actionIds.filter((x) => x !== id) })),
-    checks: catalog.checks.map((c): Check =>
+    checks: withoutFix(catalog.checks, id).map((c): Check =>
       c.kind === 'group' ? ({ ...c, items: c.items.filter((p) => p.kind !== 'core' || !usesFn(p, id)) } as CheckGroup) : c
     )
   }
