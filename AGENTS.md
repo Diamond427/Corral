@@ -52,8 +52,13 @@ This file is the context for any AI agent or developer continuing the work. Keep
     group filters are remembered (`jm.dashboardProgram`, `jm.dashboardGroup`; a deleted one falls back to "All").
  - Device tabs are the first level of the window (Termius-style): the title bar holds a pinned **home tab** (app
  icon + "Corral"), then one tab per open device (status dot, name, program, ×; middle-click closes),
- then the online / not-online counts. Clicking a card opens its tab; Ctrl+Tab / Ctrl+Shift+Tab cycle through
- home and the devices. Several terminals stay open at once.
+ then the online / not-online counts. Tabs prefer a fixed width (~180 px) and shrink together when the bar is
+ full (program name and inactive close buttons hide first; names end in "…"). Drag a tab out of the window to
+ open it in a new window, or onto another Corral window to merge it there (shell reconnects in the new place).
+ Only the first window has the home tab; windows opened by dragging a tab out are device-only (closing their
+ last tab closes the window). While dragging, a floating chip follows the cursor ("new window" / "merge" /
+ "cancel") and the merge target's title bar is highlighted. Clicking a card opens its tab; Ctrl+Tab /
+ Ctrl+Shift+Tab cycle through home and the devices. Several terminals stay open at once.
  - The menu lives in a left **sidebar shown only on the home tab**: Dashboard, then Programs, Checks, Actions
  (expert mode only) and Campaigns (with each campaign as an indented child) at the top; Settings and Lock at the bottom. Device tabs get the full window width. The home tab
  remembers its page (a hidden one falls back to Dashboard).
@@ -109,7 +114,9 @@ in `src/main/index.ts`.
 - `naming.ts` — device name from IP.
 
 ### `src/main/`
-- `index.ts` — window, IPC handlers, lock/unlock, wiring of `DeviceManager` and `ActionRunner`.
+- `index.ts` — windows (several; drag a device tab out/in), IPC handlers, lock/unlock, wiring of
+  `DeviceManager` and `ActionRunner`. Live updates, config and vault lock/unlock are broadcast to every window;
+  file dialogs open on the asking window; closing a window only ends that window's shells.
 - `vault.ts` — master-password vault: scrypt + AES-256-GCM. Stores device/default passwords. Portable between PCs
   (no DPAPI); the master password is the only key.
 - `config.ts` — load/save. Device list and settings go to `%APPDATA%\corral\config.json`; checks, actions and
@@ -178,8 +185,8 @@ in `src/main/index.ts`.
  device ids, `activeTab` = shown device or null for home; holds statuses, check results and latest action run per
  device. Every open device's `DeviceView` stays mounted (inactive ones `hidden`) so its terminal session keeps
  running; tabs close when the device is removed or on Lock. The title bar also shows on the lock screen.
-- `TitleBar.tsx` — home tab, device tabs, drag area, counts. `icons.tsx` — the app icon (`AppIcon`, small variant)
- and the sidebar's stroke icons.
+- `TitleBar.tsx` — home tab, device tabs (shrink to fit; drag out/in via `dropDeviceTab` / `onAcceptDeviceTab`),
+ drag area, counts. `icons.tsx` — the app icon (`AppIcon`, small variant) and the sidebar's stroke icons.
 - `LockScreen.tsx` — create/unlock vault.
 - `Dashboard.tsx` — device cards + FAB + right-click menu. `DeviceDialog.tsx` — add/edit device (IP, program,
   ▸ Advanced: port, username, group, auth, password/key), on the shared `Modal` (its form is `#device-form`).
@@ -318,7 +325,10 @@ in `src/main/index.ts`.
 - `Check = CoreCheck | CheckGroup`. A check of its own may have `fixActionId` (an action or custom action, "Fix
  with" in its dialog): a failed check shows a Fix (wrench icon) button on the device screen (`CheckList` `fixFor`, runs it like
  an action button) and in campaign cells. `withoutAction` / `withoutFunction` (`withoutFix`) and `consistent()`
- drop it when the action goes; `actionUsers().fixes` / `functionUsers().checks` list such checks.
+ drop it when the action goes; `actionUsers().fixes` / `functionUsers().checks` list such checks. Checks, actions
+ and custom actions may be marked `common`: they appear on every device's sidebar (`deviceChecks` /
+ `deviceActions`), even with no program. A device with no program gets a "Select a program…" control in its side
+ panel.
   - `CoreCheck { kind:'core', type:'checksum'|'fileCount'|'fileSize', path, sudo?, ... }`
     - checksum: `algorithm` cksum (default, one CRC number) | md5 | sha256, `expectedHash`. Works on a file or a
       directory (directory = combined hash over sorted file list).
@@ -455,6 +465,9 @@ password.
  - Campaigns listed in the main sidebar; wrench icon for Fix; ↻ redo button on finished campaign cells (finished
  cells no longer run on click); table head button padding (Dec 2026; 28-point selftest on the production build
  passed).
+ - Device tabs shrink to fit the title bar; drag a tab out to a new window or onto another Corral window to merge
+ (Dec 2026).
+ - Common checks/actions (every device); select program from the device side panel when none is set (Dec 2026).
 
 ## Open items / ideas not done yet
 

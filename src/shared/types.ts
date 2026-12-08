@@ -69,6 +69,8 @@ export interface CoreCheck {
   params?: ActionParam[]
   /** A check of its own: the action or custom action offered as "Fix" when it fails. */
   fixActionId?: string
+  /** Shown on every device's sidebar, even without a program (and besides any program that lists it). */
+  common?: boolean
 }
 
 /** Includes another check, by id, so it can be shared between checks. */
@@ -88,6 +90,8 @@ export interface CheckGroup {
   items: CheckPart[]
   /** The action or custom action offered as "Fix" when it fails. */
   fixActionId?: string
+  /** Shown on every device's sidebar, even without a program (and besides any program that lists it). */
+  common?: boolean
 }
 
 /** An entry on the Checks page. */
@@ -160,6 +164,8 @@ export interface Action {
   name: string
   /** Ask before running. */
   confirm?: boolean
+  /** Shown on every device's sidebar, even without a program (and besides any program that lists it). */
+  common?: boolean
   params?: ActionParam[]
   steps: ActionStep[]
 }
@@ -169,6 +175,8 @@ export interface JsFunction {
   id: string
   name: string
   description?: string
+  /** Shown on every device's sidebar as a button, even without a program. */
+  common?: boolean
   params?: ActionParam[]
   /** The body of an async function; parameters are local variables. */
   code: string
@@ -417,6 +425,25 @@ export interface AppApi {
   resetVault(): Promise<void>
   getConfig(): Promise<AppConfig>
   saveConfig(config: AppConfig): Promise<AppConfig>
+  /** Another window saved the config (or this one: the save return is enough). */
+  onConfig(cb: (config: AppConfig) => void): () => void
+  /** This or another window locked the vault. */
+  onLocked(cb: () => void): () => void
+  /** This or another window unlocked (or created) the vault. */
+  onUnlocked(cb: () => void): () => void
+  /** While dragging a device tab: what releasing now would do. */
+  previewDeviceTabDrop(): Promise<'stay' | 'merge' | 'detach'>
+  /**
+   * End of a device-tab drag: `stay` if released over this window, `moved` if another window took it,
+   * `detached` if a new window was opened for it (that window has no home tab).
+   */
+  dropDeviceTab(deviceId: string): Promise<'stay' | 'moved' | 'detached'>
+  /** Clears the merge highlight on other windows (cancel or end of drag). */
+  endDeviceTabDrag(): Promise<void>
+  /** Another window dropped a device tab onto this one. */
+  onAcceptDeviceTab(cb: (deviceId: string) => void): () => void
+  /** True while another window is dragging a tab over this one (merge target). */
+  onTabHighlight(cb: (on: boolean) => void): () => void
   getStatuses(): Promise<DeviceStatus[]>
   onStatus(cb: (status: DeviceStatus) => void): () => void
   exec(deviceId: string, command: string, sudo?: boolean): Promise<ExecResult>
@@ -490,6 +517,8 @@ export interface AppApi {
   /** Clears results of a table; with cells, only those. */
   clearCampaign(campaignId: string, tableId: string, cells?: { deviceId: string; columnId: string }[]): Promise<void>
   onCampaign(cb: (campaign: Campaign) => void): () => void
+  /** Another window saved the campaign list (full replace). */
+  onCampaignsSaved(cb: (campaigns: Campaign[]) => void): () => void
   mockStatus(): Promise<MockStatus>
   /** Rejects if an address is taken; nothing is left running then. */
   startMocks(count: number, port: number, password: string): Promise<MockStatus>

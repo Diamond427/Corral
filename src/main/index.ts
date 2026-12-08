@@ -1,4 +1,15 @@
-import { app, BrowserWindow, dialog, ipcMain, nativeImage, shell, type NativeImage, type WebContents } from 'electron'
+import {
+  app,
+  BrowserWindow,
+  dialog,
+  ipcMain,
+  nativeImage,
+  screen,
+  shell,
+  type IpcMainInvokeEvent,
+  type NativeImage,
+  type WebContents
+} from 'electron'
 import { randomUUID } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -26,16 +37,23 @@ import { APP_NAME, checksFilePath, configDir, useDataDir } from './paths'
 import { download, listDir, readHead, renameRemote, sftpPath, upload, writeRemote } from './transfer'
 import { changeMaster, createVault, isUnlocked, lockVault, resetVault, unlockVault, vaultExists, verifyMaster } from './vault'
 
-let mainWindow: BrowserWindow | null = null
+/** Every open Corral window; device tabs can be dragged between them. */
+const windows = new Set<BrowserWindow>()
 /** Set by a right master password; the next config save may turn expert mode on (and uses it up). */
 let expertGranted = false
 
+const broadcast = (channel: string, ...args: unknown[]): void => {
+  for (const win of windows) {
+    if (!win.isDestroyed()) win.webContents.send(channel, ...args)
+  }
+}
+
 const manager = new DeviceManager((status: DeviceStatus) => {
   checks.onStatus(status)
-  mainWindow?.webContents.send('status:update', status)
+  broadcast('status:update', status)
 })
 
-const history = new History((kind, id) => mainWindow?.webContents.send('history:update', kind, id))
+const history = new History((kind, id) => broadcast('history:update', kind, id))
 
 const exec = (id: string, command: string, sudo: boolean, timeoutMs: number): ReturnType<DeviceManager['exec']> =>
   manager.exec(id, command, sudo, timeoutMs)
@@ -43,15 +61,15 @@ const functions = new FunctionRunner(exec)
 
 const checks = new CheckRunner(
   { exec, functions },
-  (result) => mainWindow?.webContents.send('checks:update', result),
+  (result) => broadcast('checks:update', result),
   (device, results, startedAt) => history.recordChecks(device, results, startedAt)
 )
 
-const actions = new ActionRunner(manager, functions, (run) => mainWindow?.webContents.send('actions:update', run), history)
+const actions = new ActionRunner(manager, functions, (run) => broadcast('actions:update', run), history)
 
 const campaigns = new CampaignRunner(
   { runner: { exec, functions }, actions, history, statuses: () => manager.statuses() },
-  (campaign) => mainWindow?.webContents.send('campaigns:update', campaign)
+  (campaign) => broadcast('campaigns:update', campaign)
 )
 
 function configure(config: AppConfig): void {
@@ -72,12 +90,58 @@ interface OwnedSink extends ShellSink {
   owner: WebContents
 }
 
-function createWindow(): void {
-  mainWindow = new BrowserWindow({
-    width: 1440,
-    height: 900,
+/** Initial device tabs for a window opened by dragging a tab out. */
+type WindowSeed = {
+  tabs?: string[]
+  activeTab?: string | null
+  /** False for windows opened by dragging a tab out: no home tab (only one home across the app). */
+  home?: boolean
+  x?: number
+  y?: number
+  width?: number
+  height?: number
+}
+
+type TabDropKind = 'stay' | 'merge' | 'detach'
+
+const containsPoint = (win: BrowserWindow, x: number, y: number): boolean => {
+  const b = win.getBounds()
+  return x >= b.x && x < b.x + b.width && y >= b.y && y < b.y + b.height
+}
+
+const windowOf = (e: IpcMainInvokeEvent): BrowserWindow | null => BrowserWindow.fromWebContents(e.sender)
+
+const dropKind = (source: BrowserWindow): { kind: TabDropKind; target?: BrowserWindow } => {
+  const point = screen.getCursorScreenPoint()
+  if (containsPoint(source, point.x, point.y)) return { kind: 'stay' }
+  const target = [...windows].find((w) => w !== source && !w.isDestroyed() && containsPoint(w, point.x, point.y))
+  if (target) return { kind: 'merge', target }
+  return { kind: 'detach' }
+}
+
+const setMergeHighlight = (target: BrowserWindow | null): void => {
+  for (const win of windows) {
+    if (!win.isDestroyed()) win.webContents.send('tabs:highlight', target !== null && win === target)
+  }
+}
+
+const openDialog = (
+  e: IpcMainInvokeEvent,
+  options: Electron.OpenDialogOptions
+): Promise<Electron.OpenDialogReturnValue> => {
+  const win = windowOf(e)
+  return win ? dialog.showOpenDialog(win, options) : dialog.showOpenDialog(options)
+}
+
+function createWindow(seed: WindowSeed = {}): BrowserWindow {
+  const width = seed.width ?? 1440
+  const height = seed.height ?? 900
+  const win = new BrowserWindow({
+    width,
+    height,
     minWidth: 800,
     minHeight: 560,
+    ...(seed.x !== undefined && seed.y !== undefined ? { x: seed.x, y: seed.y } : {}),
     title: APP_NAME,
     backgroundColor: '#0f1115',
     autoHideMenuBar: true,
@@ -92,8 +156,9 @@ function createWindow(): void {
       nodeIntegration: false
     }
   })
+  windows.add(win)
 
-  const contents = mainWindow.webContents
+  const contents = win.webContents
   contents.on('preload-error', (_e, preloadPath, error) => console.error(`Preload failed (${preloadPath}):`, error))
   contents.setWindowOpenHandler(({ url }) => {
     if (/^https?:/.test(url)) void shell.openExternal(url)
@@ -103,16 +168,24 @@ function createWindow(): void {
   contents.on('did-start-navigation', (_e, _url, _inPlace, isMainFrame) => {
     if (isMainFrame) manager.closeShellsWhere((s) => (s as OwnedSink).owner === contents)
   })
-  mainWindow.on('closed', () => {
-    manager.closeShellsWhere(() => true)
-    mainWindow = null
+  win.on('closed', () => {
+    windows.delete(win)
+    manager.closeShellsWhere((s) => (s as OwnedSink).owner === contents)
   })
 
-  if (process.env['ELECTRON_RENDERER_URL']) {
-    void mainWindow.loadURL(process.env['ELECTRON_RENDERER_URL'])
-  } else {
-    void mainWindow.loadFile(path.join(__dirname, '../renderer/index.html'))
+  const parts: string[] = []
+  if (seed.home === false) parts.push('home=0')
+  if (seed.tabs && seed.tabs.length > 0) {
+    parts.push(`tabs=${encodeURIComponent(seed.tabs.join(','))}`)
+    parts.push(`active=${encodeURIComponent(seed.activeTab ?? seed.tabs[0] ?? '')}`)
   }
+  const hash = parts.length ? `#${parts.join('&')}` : ''
+  if (process.env['ELECTRON_RENDERER_URL']) {
+    void win.loadURL(`${process.env['ELECTRON_RENDERER_URL']}${hash}`)
+  } else {
+    void win.loadFile(path.join(__dirname, '../renderer/index.html'), { hash: hash.replace(/^#/, '') })
+  }
+  return win
 }
 
 async function downloadAll(id: string, remotePaths: string[], dir: string): Promise<{ files: number; bytes: number }> {
@@ -165,6 +238,7 @@ function lock(): void {
   manager.stopAll()
   checks.stop()
   lockVault()
+  broadcast('vault:locked')
 }
 
 function registerIpc(): void {
@@ -172,10 +246,14 @@ function registerIpc(): void {
   ipcMain.handle('vault:create', async (_e, master: string) => {
     await createVault(master)
     start()
+    broadcast('vault:unlocked')
   })
   ipcMain.handle('vault:unlock', async (_e, master: string) => {
     const ok = await unlockVault(master)
-    if (ok) start()
+    if (ok) {
+      start()
+      broadcast('vault:unlocked')
+    }
     return ok
   })
   ipcMain.handle('vault:lock', () => lock())
@@ -212,6 +290,7 @@ function registerIpc(): void {
     configure(saved)
     manager.apply(saved, changed)
     if (!saved.developerMode) void stopMocks()
+    broadcast('config:update', saved)
     return saved
   })
 
@@ -221,7 +300,7 @@ function registerIpc(): void {
   })
   ipcMain.handle('files:download', async (_e, id: string, remotePaths: string[]) => {
     requireUnlocked()
-    const res = await dialog.showOpenDialog(mainWindow!, {
+    const res = await openDialog(_e, {
       title: remotePaths.length === 1 ? `Save ${path.posix.basename(remotePaths[0])} into folder` : `Save ${remotePaths.length} items into folder`,
       properties: ['openDirectory', 'createDirectory']
     })
@@ -257,11 +336,11 @@ function registerIpc(): void {
     requireUnlocked()
     return manager.withSftp(id, (sftp) => writeRemote(sftp, p, data, expectMtime))
   })
-  ipcMain.handle('files:upload', async (_e, id: string, remoteDir: string, localPaths?: string[]) => {
+  ipcMain.handle('files:upload', async (e, id: string, remoteDir: string, localPaths?: string[]) => {
     requireUnlocked()
     let paths = localPaths
     if (!paths) {
-      const res = await dialog.showOpenDialog(mainWindow!, {
+      const res = await openDialog(e, {
         title: `Upload into ${remoteDir}`,
         properties: ['openFile', 'multiSelections']
       })
@@ -338,8 +417,49 @@ function registerIpc(): void {
   })
   ipcMain.handle('campaigns:save', (_e, list: Campaign[]) => {
     requireUnlocked()
-    return campaigns.save(list)
+    const saved = campaigns.save(list)
+    broadcast('campaigns:saved', saved)
+    return saved
   })
+
+  /** While dragging a device tab: stay / merge / detach under the cursor (also highlights the merge target). */
+  ipcMain.handle('tabs:target', (e): TabDropKind => {
+    const source = windowOf(e)
+    if (!source) return 'stay'
+    const { kind, target } = dropKind(source)
+    setMergeHighlight(kind === 'merge' ? (target ?? null) : null)
+    return kind
+  })
+  ipcMain.handle('tabs:dragEnd', () => setMergeHighlight(null))
+
+  /** Drop a dragged device tab: merge into another window under the cursor, or open a new one (no home tab). */
+  ipcMain.handle('tabs:drop', (e, deviceId: string): 'stay' | 'moved' | 'detached' => {
+    requireUnlocked()
+    setMergeHighlight(null)
+    const source = windowOf(e)
+    if (!source || typeof deviceId !== 'string' || !deviceId) return 'stay'
+    const { kind, target } = dropKind(source)
+    if (kind === 'stay') return 'stay'
+
+    if (kind === 'merge' && target) {
+      target.webContents.send('tabs:accept', deviceId)
+      if (target.isMinimized()) target.restore()
+      target.focus()
+      return 'moved'
+    }
+
+    const point = screen.getCursorScreenPoint()
+    const from = source.getBounds()
+    const display = screen.getDisplayNearestPoint(point)
+    const work = display.workArea
+    const width = from.width
+    const height = from.height
+    const x = Math.min(Math.max(work.x, point.x - 120), work.x + work.width - Math.min(width, 400))
+    const y = Math.min(Math.max(work.y, point.y - 20), work.y + work.height - Math.min(height, 300))
+    createWindow({ tabs: [deviceId], activeTab: deviceId, home: false, x, y, width, height }).focus()
+    return 'detached'
+  })
+
   ipcMain.handle('campaigns:run', (_e, target: CampaignCells) => {
     requireUnlocked()
     campaigns.run(target)
@@ -379,8 +499,8 @@ function registerIpc(): void {
     if (fs.existsSync(file)) shell.showItemInFolder(file)
     else void shell.openPath(path.dirname(file))
   })
-  ipcMain.handle('app:pickKeyFile', async () => {
-    const res = await dialog.showOpenDialog(mainWindow!, {
+  ipcMain.handle('app:pickKeyFile', async (e) => {
+    const res = await openDialog(e, {
       title: 'Select SSH private key',
       defaultPath: path.join(app.getPath('home'), '.ssh'),
       properties: ['openFile', 'showHiddenFiles']
@@ -391,8 +511,8 @@ function registerIpc(): void {
     const error = await shell.openPath(p)
     if (error) throw new Error(error)
   })
-  ipcMain.handle('app:pickLocalPath', async (_e, mode: 'file' | 'folder') => {
-    const res = await dialog.showOpenDialog(mainWindow!, {
+  ipcMain.handle('app:pickLocalPath', async (e, mode: 'file' | 'folder') => {
+    const res = await openDialog(e, {
       title: mode === 'file' ? 'Select a file' : 'Select a folder',
       properties: [mode === 'file' ? 'openFile' : 'openDirectory', 'createDirectory']
     })
@@ -407,8 +527,10 @@ if (!app.requestSingleInstanceLock()) {
   app.quit()
 } else {
   app.on('second-instance', () => {
-    if (mainWindow?.isMinimized()) mainWindow.restore()
-    mainWindow?.focus()
+    const win = [...windows][0]
+    if (!win) return
+    if (win.isMinimized()) win.restore()
+    win.focus()
   })
 
   void app.whenReady().then(() => {

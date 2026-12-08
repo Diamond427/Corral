@@ -56,7 +56,12 @@ export function useCampaigns(unlocked: boolean) {
   useEffect(() => {
     if (!unlocked) return setCampaigns(null)
     void api.getCampaigns().then(setCampaigns)
-    return api.onCampaign((c) => setCampaigns((list) => list && list.map((x) => (x.id === c.id ? c : x))))
+    const offOne = api.onCampaign((c) => setCampaigns((list) => list && list.map((x) => (x.id === c.id ? c : x))))
+    const offAll = api.onCampaignsSaved(setCampaigns)
+    return () => {
+      offOne()
+      offAll()
+    }
   }, [unlocked])
   return [campaigns, setCampaigns] as const
 }

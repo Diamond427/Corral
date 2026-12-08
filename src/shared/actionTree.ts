@@ -206,7 +206,14 @@ export function normalizeActions(raw: unknown, onError: (message: string) => voi
       })
       const params = normalizeParams(r.params, `${where} › ${name}`)
       names.add(name)
-      out.push({ id: str(r, 'id') || newId(), name, confirm: r.confirm === true || undefined, params, steps })
+      out.push({
+        id: str(r, 'id') || newId(),
+        name,
+        confirm: r.confirm === true || undefined,
+        common: r.common === true || undefined,
+        params,
+        steps
+      })
     } catch (err) {
       onError((err as Error).message)
     }

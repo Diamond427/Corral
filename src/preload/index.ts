@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer, webUtils, type IpcRendererEvent } from 'electron'
-import type { ActionRun, Campaign, DeviceChecks, DeviceStatus, AppApi, UsageKind } from '../shared/types'
+import type { ActionRun, AppConfig, Campaign, DeviceChecks, DeviceStatus, AppApi, UsageKind } from '../shared/types'
 
 function subscribe<A extends unknown[]>(channel: string, cb: (...args: A) => void): () => void {
   const listener = (_e: IpcRendererEvent, ...args: unknown[]): void => cb(...(args as A))
@@ -19,6 +19,14 @@ const api: AppApi = {
   resetVault: () => ipcRenderer.invoke('vault:reset'),
   getConfig: () => ipcRenderer.invoke('config:get'),
   saveConfig: (config) => ipcRenderer.invoke('config:save', config),
+  onConfig: (cb) => subscribe<[AppConfig]>('config:update', cb),
+  onLocked: (cb) => subscribe('vault:locked', cb),
+  onUnlocked: (cb) => subscribe('vault:unlocked', cb),
+  previewDeviceTabDrop: () => ipcRenderer.invoke('tabs:target'),
+  dropDeviceTab: (deviceId) => ipcRenderer.invoke('tabs:drop', deviceId),
+  endDeviceTabDrag: () => ipcRenderer.invoke('tabs:dragEnd'),
+  onAcceptDeviceTab: (cb) => subscribe<[string]>('tabs:accept', cb),
+  onTabHighlight: (cb) => subscribe<[boolean]>('tabs:highlight', cb),
   getStatuses: () => ipcRenderer.invoke('status:all'),
   onStatus: (cb) => subscribe<[DeviceStatus]>('status:update', cb),
   exec: (id, command, sudo) => ipcRenderer.invoke('device:exec', id, command, sudo),
@@ -45,6 +53,7 @@ const api: AppApi = {
   stopCampaign: (id, tableId) => ipcRenderer.invoke('campaigns:stop', id, tableId),
   clearCampaign: (id, tableId, cells) => ipcRenderer.invoke('campaigns:clear', id, tableId, cells),
   onCampaign: (cb) => subscribe<[Campaign]>('campaigns:update', cb),
+  onCampaignsSaved: (cb) => subscribe<[Campaign[]]>('campaigns:saved', cb),
   forgetHostKey: (id) => ipcRenderer.invoke('device:forgetHostKey', id),
   listFiles: (id, dir) => ipcRenderer.invoke('files:list', id, dir),
   downloadFiles: (id, remotePaths) => ipcRenderer.invoke('files:download', id, remotePaths),

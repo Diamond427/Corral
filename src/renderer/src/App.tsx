@@ -32,18 +32,36 @@ const NAV: { page: Page; label: string; icon: React.ReactNode; expert?: boolean 
 const hiddenDevices = (config: AppConfig | null): AppConfig['devices'] =>
   config && !config.developerMode ? config.devices.filter((d) => isMockHost(d.host)) : []
 
+/**
+ * Seed from the URL hash when this window was opened by dragging a tab out
+ * (`#home=0&tabs=…&active=…`). Only the first window keeps the home tab.
+ */
+function readTabSeed(): { tabs: string[]; active: string | null; home: boolean } {
+  const params = new URLSearchParams(location.hash.replace(/^#/, ''))
+  const home = params.get('home') !== '0'
+  const tabs = (params.get('tabs') ?? '').split(',').map((s) => s.trim()).filter(Boolean)
+  const active = params.get('active')
+  if (location.hash) history.replaceState(null, '', location.pathname + location.search)
+  if (tabs.length === 0) return { tabs: [], active: null, home }
+  return { tabs, active: active && tabs.includes(active) ? active : tabs[0], home }
+}
+
+const tabSeed = readTabSeed()
+
 export default function App(): React.JSX.Element {
   const [vault, setVault] = useState<VaultState | null>(null)
   const [config, setConfig] = useState<AppConfig | null>(null)
   const [statuses, setStatuses] = useState<Record<string, DeviceStatus>>({})
   const [checkResults, setCheckResults] = useState<Record<string, DeviceChecks>>({})
   const [actionRuns, setActionRuns] = useState<Record<string, ActionRun>>({})
-  /** The page shown on the home tab. */
+  /** The page shown on the home tab (only in the window that has home). */
   const [page, setPage] = useState<Page>('dashboard')
+  /** This window shows the home tab; false for windows opened by dragging a device tab out. */
+  const hasHome = tabSeed.home
   /** Device ids open as tabs, in tab order. */
-  const [tabs, setTabs] = useState<string[]>([])
-  /** The device tab shown; null: the home tab. */
-  const [activeTab, setActiveTab] = useState<string | null>(null)
+  const [tabs, setTabs] = useState<string[]>(() => tabSeed.tabs)
+  /** The device tab shown; null: the home tab (home window only). */
+  const [activeTab, setActiveTab] = useState<string | null>(() => tabSeed.active)
   /** null: closed; '': adding a new device; otherwise the id of the device being edited. */
   const [dialog, setDialog] = useState<string | null>(null)
   const [campaigns, setCampaigns] = useCampaigns(!!vault?.unlocked)
@@ -52,6 +70,25 @@ export default function App(): React.JSX.Element {
   const refreshVault = useCallback(() => void api.vaultState().then(setVault), [])
 
   useEffect(refreshVault, [refreshVault])
+
+  useEffect(() => {
+    const offLocked = api.onLocked(() => {
+      setConfig(null)
+      setStatuses({})
+      setCheckResults({})
+      setActionRuns({})
+      setTabs([])
+      setActiveTab(null)
+      setPage('dashboard')
+      setDialog(null)
+      refreshVault()
+    })
+    const offUnlocked = api.onUnlocked(() => refreshVault())
+    return () => {
+      offLocked()
+      offUnlocked()
+    }
+  }, [refreshVault])
 
   useEffect(() => {
     if (!vault?.unlocked) return
@@ -64,10 +101,23 @@ export default function App(): React.JSX.Element {
     const offActions = api.onActionRun((r) => {
       if (!r.test) setActionRuns((prev) => ({ ...prev, [r.deviceId]: r }))
     })
+    const offConfig = api.onConfig((saved) => {
+      setConfig(saved)
+      const ids = new Set(saved.devices.map((d) => d.id))
+      setStatuses((prev) => Object.fromEntries(Object.entries(prev).filter(([id]) => ids.has(id))))
+      setTabs((prev) => prev.filter((id) => ids.has(id)))
+      setActiveTab((t) => (t !== null && !ids.has(t) ? null : t))
+    })
+    const offAccept = api.onAcceptDeviceTab((id) => {
+      setTabs((prev) => (prev.includes(id) ? prev : [...prev, id]))
+      setActiveTab(id)
+    })
     return () => {
       offStatus()
       offChecks()
       offActions()
+      offConfig()
+      offAccept()
     }
   }, [vault?.unlocked])
 
@@ -101,10 +151,18 @@ export default function App(): React.JSX.Element {
   }
 
   const closeTab = (id: string): void => {
-    const i = tabs.indexOf(id)
-    const rest = tabs.filter((t) => t !== id)
-    setTabs(rest)
-    if (activeTab === id) setActiveTab(rest[Math.min(i, rest.length - 1)] ?? null)
+    setTabs((prev) => {
+      const i = prev.indexOf(id)
+      const rest = prev.filter((t) => t !== id)
+      setActiveTab((cur) => {
+        if (cur !== id) return cur
+        if (rest.length > 0) return rest[Math.min(i, rest.length - 1)]
+        return hasHome ? null : cur
+      })
+      // A device-only window with no tabs left has nothing to show.
+      if (!hasHome && rest.length === 0) queueMicrotask(() => window.close())
+      return rest
+    })
   }
 
   const showPage = (p: Page): void => {
@@ -113,27 +171,25 @@ export default function App(): React.JSX.Element {
   }
 
   useEffect(() => {
+    if (hasHome) return
+    if (tabs.length === 0) return
+    if (activeTab === null || !tabs.includes(activeTab)) setActiveTab(tabs[0])
+  }, [hasHome, tabs, activeTab])
+
+  useEffect(() => {
     const onKey = (e: KeyboardEvent): void => {
       if (!e.ctrlKey || e.key !== 'Tab' || tabs.length === 0) return
       const dialogOpen = [...document.querySelectorAll('.modal-backdrop')].some((m) => m.getClientRects().length > 0)
       if (dialogOpen) return
       e.preventDefault()
       e.stopPropagation()
-      const order = [null, ...tabs]
-      const i = order.indexOf(activeTab)
+      const order: (string | null)[] = hasHome ? [null, ...tabs] : [...tabs]
+      const i = Math.max(0, order.indexOf(activeTab))
       setActiveTab(order[(i + (e.shiftKey ? -1 : 1) + order.length) % order.length])
     }
     window.addEventListener('keydown', onKey, true)
     return () => window.removeEventListener('keydown', onKey, true)
-  }, [tabs, activeTab])
-
-  useEffect(() => {
-    if (!activeTab) return
-    const reveal = (): void => document.querySelector('.device-tab.active')?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
-    reveal()
-    window.addEventListener('resize', reveal)
-    return () => window.removeEventListener('resize', reveal)
-  }, [activeTab])
+  }, [tabs, activeTab, hasHome])
 
   const removeDevice = async (id: string): Promise<void> => {
     const d = config?.devices.find((x) => x.id === id)
@@ -160,7 +216,7 @@ export default function App(): React.JSX.Element {
   if (!vault || !vault.unlocked || !view) {
     return (
       <div className="app">
-        <TitleBar />
+        <TitleBar home={hasHome} />
         {vault && !vault.unlocked ? (
           <LockScreen exists={vault.exists} onUnlocked={refreshVault} onReset={refreshVault} />
         ) : (
@@ -175,11 +231,13 @@ export default function App(): React.JSX.Element {
   const nav = NAV.filter((n) => view.expertMode || !n.expert)
   const shown: Page = page === 'settings' || nav.some((n) => n.page === page) ? page : 'dashboard'
   const currentCampaign = campaigns && selectedCampaign(campaigns, campaignId)
+  const showHome = hasHome && activeTab === null
 
   return (
     <VerboseContext.Provider value={view.verbose}>
       <div className="app">
         <TitleBar
+          home={hasHome}
           tabs={openDevices.map((d) => ({
             id: d.id,
             name: d.name,
@@ -190,89 +248,92 @@ export default function App(): React.JSX.Element {
           activeTab={activeTab}
           online={online}
           offline={view.devices.length - online}
-          onHome={() => setActiveTab(null)}
+          onHome={hasHome ? () => setActiveTab(null) : undefined}
           onSelect={setActiveTab}
           onClose={closeTab}
+          onDetach={closeTab}
         />
-        <div className="home" hidden={activeTab !== null}>
-          <aside className="sidebar">
-            <nav>
-              {nav.map((n) => (
-                <Fragment key={n.page}>
-                  <button className={shown === n.page ? 'active' : ''} title={n.label} onClick={() => showPage(n.page)}>
-                    {n.icon}
-                    <span>{n.label}</span>
-                  </button>
-                  {n.page === 'campaigns' && campaigns && campaigns.length > 0 && (
-                    <div className="nav-children">
-                      {campaigns.map((c) => {
-                        const summary = campaignSummary(c, view)
-                        const active = shown === 'campaigns' && c.id === currentCampaign?.id
-                        return (
-                          <button
-                            key={c.id}
-                            className={`nav-child ${active ? 'active' : ''}`}
-                            title={`${c.name}\n${summary.text}`}
-                            onClick={() => {
-                              selectCampaign(c.id)
-                              showPage('campaigns')
-                            }}
-                          >
-                            <span className="nav-child-name">{c.name}</span>
-                            {summary.running ? (
-                              <span className="dot connecting" />
-                            ) : (
-                              summary.failed > 0 && <span className="dot offline" />
-                            )}
-                          </button>
-                        )
-                      })}
-                    </div>
-                  )}
-                </Fragment>
-              ))}
-            </nav>
-            <nav>
-              <button className={shown === 'settings' ? 'active' : ''} title="Settings" onClick={() => showPage('settings')}>
-                <SettingsIcon />
-                <span>Settings</span>
-              </button>
-              <button onClick={() => void lock()} title="Lock: disconnect all devices and require the master password">
-                <LockIcon />
-                <span>Lock</span>
-              </button>
-            </nav>
-          </aside>
-          <main>
-            {shown === 'settings' && <Settings config={view} onSave={save} />}
-            {shown === 'campaigns' && (
-              <CampaignsPage
-                config={view}
-                statuses={statuses}
-                campaigns={campaigns}
-                setCampaigns={setCampaigns}
-                selectedId={campaignId}
-                onSelect={selectCampaign}
-              />
-            )}
-            {shown === 'programs' && <ProgramsPage config={view} onSave={save} onChecks={() => showPage('checks')} />}
-            {shown === 'checks' && <ChecksPage config={view} statuses={statuses} onSave={save} />}
-            {shown === 'actions' && <ActionsPage config={view} statuses={statuses} onSave={save} />}
-            {shown === 'dashboard' && (
-              <Dashboard
-                config={view}
-                statuses={statuses}
-                checkResults={checkResults}
-                onOpen={openTab}
-                onAdd={() => setDialog('')}
-                onEdit={(id) => setDialog(id)}
-                onRemove={(id) => void removeDevice(id)}
-              />
-            )}
-          </main>
-        </div>
+        {hasHome && (
+          <div className="home" hidden={!showHome}>
+            <aside className="sidebar">
+              <nav>
+                {nav.map((n) => (
+                  <Fragment key={n.page}>
+                    <button className={shown === n.page ? 'active' : ''} title={n.label} onClick={() => showPage(n.page)}>
+                      {n.icon}
+                      <span>{n.label}</span>
+                    </button>
+                    {n.page === 'campaigns' && campaigns && campaigns.length > 0 && (
+                      <div className="nav-children">
+                        {campaigns.map((c) => {
+                          const summary = campaignSummary(c, view)
+                          const active = shown === 'campaigns' && c.id === currentCampaign?.id
+                          return (
+                            <button
+                              key={c.id}
+                              className={`nav-child ${active ? 'active' : ''}`}
+                              title={`${c.name}\n${summary.text}`}
+                              onClick={() => {
+                                selectCampaign(c.id)
+                                showPage('campaigns')
+                              }}
+                            >
+                              <span className="nav-child-name">{c.name}</span>
+                              {summary.running ? (
+                                <span className="dot connecting" />
+                              ) : (
+                                summary.failed > 0 && <span className="dot offline" />
+                              )}
+                            </button>
+                          )
+                        })}
+                      </div>
+                    )}
+                  </Fragment>
+                ))}
+              </nav>
+              <nav>
+                <button className={shown === 'settings' ? 'active' : ''} title="Settings" onClick={() => showPage('settings')}>
+                  <SettingsIcon />
+                  <span>Settings</span>
+                </button>
+                <button onClick={() => void lock()} title="Lock: disconnect all devices and require the master password">
+                  <LockIcon />
+                  <span>Lock</span>
+                </button>
+              </nav>
+            </aside>
+            <main>
+              {shown === 'settings' && <Settings config={view} onSave={save} />}
+              {shown === 'campaigns' && (
+                <CampaignsPage
+                  config={view}
+                  statuses={statuses}
+                  campaigns={campaigns}
+                  setCampaigns={setCampaigns}
+                  selectedId={campaignId}
+                  onSelect={selectCampaign}
+                />
+              )}
+              {shown === 'programs' && <ProgramsPage config={view} onSave={save} onChecks={() => showPage('checks')} />}
+              {shown === 'checks' && <ChecksPage config={view} statuses={statuses} onSave={save} />}
+              {shown === 'actions' && <ActionsPage config={view} statuses={statuses} onSave={save} />}
+              {shown === 'dashboard' && (
+                <Dashboard
+                  config={view}
+                  statuses={statuses}
+                  checkResults={checkResults}
+                  onOpen={openTab}
+                  onAdd={() => setDialog('')}
+                  onEdit={(id) => setDialog(id)}
+                  onRemove={(id) => void removeDevice(id)}
+                />
+              )}
+            </main>
+          </div>
+        )}
         {openDevices.length > 0 && (
-          <div className="devices" hidden={activeTab === null}>
+          <div className="devices" hidden={showHome}>
             {openDevices.map((device) => (
               <DeviceView
                 key={device.id}
@@ -289,7 +350,7 @@ export default function App(): React.JSX.Element {
             ))}
           </div>
         )}
-        {dialog !== null && (
+        {hasHome && dialog !== null && (
           <DeviceDialog
             key={dialog}
             config={view}

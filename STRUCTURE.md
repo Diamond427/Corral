@@ -52,7 +52,7 @@ Not in git: `node_modules/`, `out/` (build output), `release/` (installers), and
 
 | File | Role |
 |---|---|
-| `index.ts` | Creates the window (own title bar, `titleBarOverlay`), registers every IPC handler, lock / unlock, expert-mode password gate, wires the runners together. |
+| `index.ts` | Creates windows (own title bar, `titleBarOverlay`; several windows via dragged device tabs), registers every IPC handler, lock / unlock, expert-mode password gate, wires the runners together; broadcasts live updates to every window. |
 | `paths.ts` | App name, data folder `%APPDATA%\corral` (with a one-time copy from the old `jetson-manager` folder), location of `corral-catalog.json`. |
 | `config.ts` | Loads and saves `config.json` (devices, settings) and the catalog (programs, checks, actions, custom actions); drops dangling references. |
 | `vault.ts` | Master-password vault (scrypt + AES-256-GCM) holding the device and default passwords. |
@@ -91,7 +91,7 @@ Not in git: `node_modules/`, `out/` (build output), `release/` (installers), and
 | File | Role |
 |---|---|
 | `App.tsx` | Top-level state (config, statuses, check results, action runs, campaigns), home tab with the sidebar, one `DeviceView` per open tab, hides mock devices outside developer mode. |
-| `TitleBar.tsx` | Home tab, device tabs, online / not-online counts; drags the window. |
+| `TitleBar.tsx` | Home tab, device tabs (fixed width, shrink when crowded; drag out/in between windows), online / not-online counts; empty space drags the window. |
 | `LockScreen.tsx` | Create or unlock the vault. |
 | `api.ts` | `api` (= `window.api`), `errorText` for IPC errors, status labels. |
 | `styles.css` | All styling; design tokens are CSS variables at the top (`:root`). |

@@ -150,6 +150,7 @@ export default function ActionsPage({ config, statuses, onSave }: Props): React.
               onDoubleClick={() => setDialog({ kind: 'steps', action })}
             >
               <span className="badge action-badge">Action</span>
+              {action.common && <span className="badge common-badge">Common</span>}
               <b className="item-name">{action.name}</b>
               <span className="muted small item-summary" title={summary}>
                 {summary}
@@ -172,6 +173,7 @@ export default function ActionsPage({ config, statuses, onSave }: Props): React.
               onDoubleClick={() => setDialog({ kind: 'custom', fn })}
             >
               <span className="badge function-badge">Custom action</span>
+              {fn.common && <span className="badge common-badge">Common</span>}
               <b className="item-name">{fn.name}</b>
               <span className="muted small item-summary" title={summary}>
                 {summary}
@@ -355,6 +357,17 @@ export function ActionDialog(props: {
             />
             <Hint>
               <span className="muted small">confirm before running it on a device</span>
+            </Hint>
+          </label>
+          <label>Common</label>
+          <label className="inline">
+            <input
+              type="checkbox"
+              checked={!!draft.common}
+              onChange={(e) => update({ common: e.target.checked || undefined })}
+            />
+            <Hint>
+              <span className="muted small">show on every device, even without a program</span>
             </Hint>
           </label>
         </div>

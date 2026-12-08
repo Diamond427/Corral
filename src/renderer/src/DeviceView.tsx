@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
-import { actionParams, indexActions } from '../../shared/actionTree'
+import { actionParams } from '../../shared/actionTree'
 import { deviceCores, programOf } from '../../shared/checkTree'
-import { programActions } from '../../shared/functionTree'
+import { deviceActions, programActions } from '../../shared/functionTree'
 import type {
   Action,
   ActionRun,
@@ -158,10 +158,16 @@ export default function DeviceView(props: Props): React.JSX.Element {
   const expert = config.expertMode
   const terminal = useRef<TerminalHandle>(null)
   const program = programOf(source, device)
-  const actionIndex = indexActions(programActions(source))
-  const actions = (program?.actionIds ?? []).map((id) => actionIndex.get(id)).filter((a): a is Action => !!a)
+  const actions = deviceActions(source, device)
   const busy = actionRun?.state === 'running'
   const hasChecks = deviceCores(source, device).length > 0
+
+  const setProgram = (programId: string): void => {
+    void onSave({
+      ...config,
+      devices: config.devices.map((d) => (d.id === device.id ? { ...d, programId: programId || undefined } : d))
+    }).catch((err) => alert(errorText(err)))
+  }
   const checking = checkResults?.results.some((r) => r.state === 'running') ?? false
   const [log, setLog] = useState<LogEntry[]>([])
   const [adhoc, setAdhoc] = useState('')
@@ -274,6 +280,27 @@ export default function DeviceView(props: Props): React.JSX.Element {
         {showPanel && <Splitter side="right" min={MIN_PANEL} onResize={setPanelWidth} onDone={savePanelWidth} />}
 
         <aside className="side" hidden={!showPanel}>
+          {!program && (
+            <section>
+              <h4>Program</h4>
+              {config.programs.length === 0 ? (
+                <div className="muted small">No programs defined yet{expert ? '' : ' (add them in expert mode)'}.</div>
+              ) : (
+                <>
+                  <p className="muted small">This device has no program. Choose one to get its checks and actions.</p>
+                  <select className="program-pick" value="" onChange={(e) => e.target.value && setProgram(e.target.value)}>
+                    <option value="">Select a program…</option>
+                    {config.programs.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.name}
+                      </option>
+                    ))}
+                  </select>
+                </>
+              )}
+            </section>
+          )}
+
           <section>
             <div className="log-head">
               <h4>
@@ -307,7 +334,11 @@ export default function DeviceView(props: Props): React.JSX.Element {
           <section>
             <h4>Actions</h4>
             {actions.length === 0 && (
-              <div className="muted small">{program ? `${program.name} has no actions yet.` : 'No program'}</div>
+              <div className="muted small">
+                {program
+                  ? `${program.name} has no actions yet.`
+                  : 'No program — common actions still show here when you mark them.'}
+              </div>
             )}
             {actions.length > 0 && (
               <ul className="run-list">

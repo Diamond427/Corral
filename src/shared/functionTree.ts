@@ -1,6 +1,6 @@
 import { normalizeParams, paramLabel, paramProblem, withoutFix } from './actionTree'
 import { isObject, newId, str, uniqueName, withoutCheck, type Catalog } from './checkTree'
-import type { Action, Check, CheckGroup, CoreCheck, JsFunction, Program } from './types'
+import type { Action, AppConfig, Check, CheckGroup, CoreCheck, DeviceConfig, JsFunction, Program } from './types'
 
 // A JsFunction is shown to the user as a "custom action": JavaScript that can be a program button, a step of an
 // action, or a check.
@@ -57,6 +57,7 @@ export function asAction(fn: JsFunction): Action {
   return {
     id: fn.id,
     name: fn.name,
+    common: fn.common,
     params: fn.params,
     steps: [{ kind: 'fn', id: `${fn.id}:run`, name: fn.name, functionId: fn.id, args, timeoutSec: fn.timeoutSec }]
   }
@@ -67,6 +68,26 @@ export const programActions = (catalog: Pick<Catalog, 'actions' | 'functions'>):
   ...catalog.actions,
   ...catalog.functions.map(asAction)
 ]
+
+/**
+ * Actions shown on a device: its program's buttons, then any marked common (each once). Works with no program.
+ */
+export function deviceActions(config: AppConfig, device: DeviceConfig): Action[] {
+  const byId = new Map(programActions(config).map((a) => [a.id, a]))
+  const program = device.programId ? config.programs.find((p) => p.id === device.programId) : undefined
+  const seen = new Set<string>()
+  const out: Action[] = []
+  const add = (id: string): void => {
+    const a = byId.get(id)
+    if (!a || seen.has(id)) return
+    seen.add(id)
+    out.push(a)
+  }
+  for (const id of program?.actionIds ?? []) add(id)
+  for (const a of config.actions) if (a.common) add(a.id)
+  for (const f of config.functions) if (f.common) add(f.id)
+  return out
+}
 
 export function functionUsers(id: string, catalog: Catalog): { checks: Check[]; actions: Action[]; programs: Program[] } {
   return {
@@ -111,6 +132,7 @@ export function normalizeFunctions(raw: unknown, onError: (message: string) => v
         id: str(r, 'id') || newId(),
         name,
         description: str(r, 'description') || undefined,
+        common: r.common === true || undefined,
         params,
         code: str(r, 'code'),
         timeoutSec: Number.isFinite(timeout) && timeout > 0 ? Math.round(timeout) : undefined

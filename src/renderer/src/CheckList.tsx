@@ -19,9 +19,8 @@ export function overall(source: CheckSource, device: DeviceConfig, results?: Dev
 }
 
 export function summaryText(source: CheckSource, device: DeviceConfig, results?: DeviceChecks): string {
-  if (!programOf(source, device)) return 'No program'
   const cores = deviceCores(source, device)
-  if (cores.length === 0) return 'No checks'
+  if (cores.length === 0) return programOf(source, device) ? 'No checks' : 'No program'
   const byId = resultMap(results)
   const states = cores.map((c) => byId.get(c.id)?.state)
   if (states.includes('running')) return 'Checking…'
@@ -50,9 +49,14 @@ type Fix = { label: string; run(): void; disabled?: boolean } | undefined
 
 export default function CheckList({ source, device, results, onInspect, fixFor }: Props): React.JSX.Element {
   const program = programOf(source, device)
-  if (!program) return <div className="muted small">No program</div>
   const checks = deviceChecks(source, device)
-  if (checks.length === 0) return <div className="muted small">{program.name} has no checks yet.</div>
+  if (checks.length === 0) {
+    return (
+      <div className="muted small">
+        {program ? `${program.name} has no checks yet.` : 'No program — common checks still show here when you mark them.'}
+      </div>
+    )
+  }
   const index = indexChecks(source.checks)
   const byId = resultMap(results)
   return (

@@ -86,11 +86,20 @@ export function programOf(source: CheckSource, device: DeviceConfig): Program | 
   return device.programId ? source.programs.find((p) => p.id === device.programId) : undefined
 }
 
+/** The device's program checks, then any marked common (each once). */
 export function deviceChecks(source: CheckSource, device: DeviceConfig): Check[] {
-  const program = programOf(source, device)
-  if (!program) return []
   const index = indexChecks(source.checks)
-  return program.checkIds.map((id) => index.get(id)).filter((c): c is Check => !!c)
+  const program = programOf(source, device)
+  const seen = new Set<string>()
+  const out: Check[] = []
+  const add = (c: Check | undefined): void => {
+    if (!c || seen.has(c.id)) return
+    seen.add(c.id)
+    out.push(c)
+  }
+  for (const id of program?.checkIds ?? []) add(index.get(id))
+  for (const c of source.checks) if (c.common) add(c)
+  return out
 }
 
 export function deviceCores(source: CheckSource, device: DeviceConfig): CoreCheck[] {
@@ -256,6 +265,7 @@ export function normalizeChecks(raw: unknown[], onError: (message: string) => vo
       else if (isCurrentGroup(r)) out.push(normalizeGroup(r, where))
       else out.push(...migrateLegacy(r, where))
       if (str(r, 'fixActionId') && out[first]) out[first].fixActionId = str(r, 'fixActionId')
+      if (r.common === true && out[first]) out[first].common = true
     } catch (err) {
       onError((err as Error).message)
     }

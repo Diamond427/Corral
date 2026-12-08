@@ -192,6 +192,7 @@ export default function ChecksPage({ config, statuses, onSave }: Props): React.J
               >
                 {KIND_LABEL[kindOf(check)]}
               </span>
+              {check.common && <span className="badge common-badge">Common</span>}
               <b className="item-name">{check.name}</b>
               <span className="muted small item-summary" title={summary}>
                 {summary}
@@ -376,7 +377,11 @@ export function CheckDialog(props: {
             <select
               value={kind}
               onChange={(e) =>
-                update({ ...newCheck(e.target.value as Kind, draft.name, draft.id), fixActionId: draft.fixActionId })
+                update({
+                  ...newCheck(e.target.value as Kind, draft.name, draft.id),
+                  fixActionId: draft.fixActionId,
+                  common: draft.common
+                })
               }
             >
               <option value="checksum">Checksum check</option>
@@ -387,6 +392,17 @@ export function CheckDialog(props: {
               <option value="group">Group of checks</option>
             </select>
           )}
+          <label>Common</label>
+          <label className="inline">
+            <input
+              type="checkbox"
+              checked={!!draft.common}
+              onChange={(e) => update({ ...draft, common: e.target.checked || undefined })}
+            />
+            <Hint>
+              <span className="muted small">show on every device, even without a program</span>
+            </Hint>
+          </label>
           <label>Fix with</label>
           <div className="row">
             <select

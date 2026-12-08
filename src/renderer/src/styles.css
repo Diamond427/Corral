@@ -291,22 +291,29 @@ a {
   white-space: nowrap;
   user-select: none;
   -webkit-app-region: drag;
+  transition: box-shadow 0.12s, background-color 0.12s;
+}
+.titlebar.tab-merge-target {
+  background: color-mix(in srgb, var(--ok) 14%, var(--panel));
+  box-shadow:
+    inset 0 -1px var(--border),
+    inset 0 0 0 2px color-mix(in srgb, var(--ok) 55%, transparent);
 }
 .titlebar-tabs {
-  flex: 0 1 auto;
+  /* Take the remaining title-bar space so device tabs can shrink to fit. */
+  flex: 1 1 auto;
   min-width: 0;
   height: 100%;
   display: flex;
   align-items: flex-end;
   gap: 2px;
-  overflow-x: auto;
-  scrollbar-width: none;
+  overflow: hidden;
 }
 .titlebar-tabs > * {
   -webkit-app-region: no-drag;
 }
 .titlebar-drag {
-  flex: 1 0 40px;
+  flex: 0 0 40px;
   align-self: stretch;
 }
 .home-tab {
@@ -506,8 +513,10 @@ main {
 
 .device-tab {
   container-type: inline-size;
-  flex: 0 1 200px;
-  min-width: 64px;
+  /* Preferred width when there is room; all tabs shrink together when crowded. */
+  flex: 1 1 180px;
+  max-width: 180px;
+  min-width: 72px;
   overflow: hidden;
   height: 32px;
   display: flex;
@@ -518,7 +527,7 @@ main {
   border-bottom: none;
   border-radius: 8px 8px 0 0;
   color: var(--muted);
-  cursor: default;
+  cursor: grab;
   user-select: none;
 }
 .device-tab:hover {
@@ -526,33 +535,92 @@ main {
   color: var(--text);
 }
 .device-tab.active {
-  min-width: 96px;
+  min-width: 88px;
   background: var(--bg);
   border-color: var(--border);
   color: var(--text);
+}
+.device-tab.dragging {
+  opacity: 0.35;
+  cursor: grabbing;
+}
+.tab-drag-ghost {
+  position: fixed;
+  z-index: 10000;
+  pointer-events: none;
+  min-width: 160px;
+  max-width: 260px;
+  padding: 8px 10px;
+  border-radius: var(--radius-lg);
+  border: 1px solid var(--border-strong);
+  background: color-mix(in srgb, var(--panel) 92%, transparent);
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.45);
+  backdrop-filter: blur(8px);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.tab-drag-ghost.stay {
+  border-color: var(--border-strong);
+}
+.tab-drag-ghost.merge {
+  border-color: color-mix(in srgb, var(--ok) 70%, var(--border));
+  box-shadow:
+    0 8px 28px rgba(0, 0, 0, 0.45),
+    0 0 0 1px color-mix(in srgb, var(--ok) 35%, transparent);
+}
+.tab-drag-ghost.detach {
+  border-color: color-mix(in srgb, var(--accent) 70%, var(--border));
+  box-shadow:
+    0 8px 28px rgba(0, 0, 0, 0.45),
+    0 0 0 1px color-mix(in srgb, var(--accent) 35%, transparent);
+}
+.tab-drag-ghost-tab {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.tab-drag-ghost-name {
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.tab-drag-ghost-hint {
+  font-size: var(--fs-xs);
+  color: var(--muted);
+}
+.tab-drag-ghost.merge .tab-drag-ghost-hint {
+  color: var(--ok);
+}
+.tab-drag-ghost.detach .tab-drag-ghost-hint {
+  color: var(--accent);
 }
 .device-tab .dot {
   flex-shrink: 0;
 }
 .device-tab-name {
-  flex-shrink: 0;
+  min-width: 0;
   font-weight: 600;
   white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .device-tab-program {
   min-width: 0;
+  flex: 1 1 auto;
   font-size: 12px;
   color: var(--muted);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
-@container (max-width: 120px) {
+@container (max-width: 130px) {
   .device-tab-program {
     display: none;
   }
 }
-@container (max-width: 90px) {
+@container (max-width: 96px) {
   .device-tab:not(.active):not(:hover) .device-tab-close {
     display: none;
   }
@@ -1258,6 +1326,13 @@ button.icon:hover:not(:disabled) {
 .action-badge {
   background: #3a2440;
   color: #e0a6f0;
+}
+.common-badge {
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+  color: var(--accent);
+}
+.side .program-pick {
+  width: 100%;
 }
 .function-badge {
   background: #3a3220;

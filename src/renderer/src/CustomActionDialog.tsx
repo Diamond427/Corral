@@ -182,6 +182,17 @@ export default function CustomActionDialog(props: {
             value={draft.description ?? ''}
             onChange={(e) => update({ description: e.target.value || undefined })}
           />
+          <label>Common</label>
+          <label className="inline">
+            <input
+              type="checkbox"
+              checked={!!draft.common}
+              onChange={(e) => update({ common: e.target.checked || undefined })}
+            />
+            <Hint>
+              <span className="muted small">show on every device, even without a program</span>
+            </Hint>
+          </label>
           <label>Time limit</label>
           <div className="row">
             <input

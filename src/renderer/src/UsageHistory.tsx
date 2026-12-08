@@ -53,9 +53,14 @@ function Detail({ entry: e }: { entry: UsageEntry }): React.JSX.Element {
 
 const took = (e: UsageEntry): string => (e.tookMs === undefined ? '' : `${(e.tookMs / 1000).toFixed(1)}s`)
 
-/** Devices whose program runs this check or action, so the ones that never ran it can be listed too. */
+/** Devices that offer this check or action (via their program or because it is marked common). */
 function assignedDevices(kind: UsageKind, id: string, config: AppConfig): DeviceConfig[] {
   const index = indexChecks(config.checks)
+  const common =
+    kind === 'action'
+      ? !!(config.actions.find((a) => a.id === id)?.common || config.functions.find((f) => f.id === id)?.common)
+      : !!config.checks.find((c) => c.id === id)?.common
+  if (common) return config.devices
   return config.devices.filter((d) => {
     const program = config.programs.find((p) => p.id === d.programId)
     if (!program) return false
