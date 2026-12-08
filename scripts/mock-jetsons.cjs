@@ -209,6 +209,18 @@ function handleSftp(sftp, i) {
         sftp.status(reqid, STATUS_CODE.OK)
       })
     )
+    .on('REMOVE', (reqid, p) =>
+      guard(reqid, () => {
+        fs.unlinkSync(local(p))
+        sftp.status(reqid, STATUS_CODE.OK)
+      })
+    )
+    .on('RMDIR', (reqid, p) =>
+      guard(reqid, () => {
+        fs.rmdirSync(local(p))
+        sftp.status(reqid, STATUS_CODE.OK)
+      })
+    )
     .on('SETSTAT', (reqid) => sftp.status(reqid, STATUS_CODE.OK))
     .on('FSETSTAT', (reqid) => sftp.status(reqid, STATUS_CODE.OK))
 }

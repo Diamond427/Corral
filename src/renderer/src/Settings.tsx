@@ -125,6 +125,20 @@ export default function Settings({ config, onSave }: Props): React.JSX.Element {
                 <span className="muted small">show instructions, examples and detailed placeholders</span>
               </Hint>
             </label>
+            <label>Fast SSH ciphers</label>
+            <label className="inline">
+              <input
+                type="checkbox"
+                checked={draft.fastSshCiphers}
+                onChange={(e) => setDraft((d) => ({ ...d, fastSshCiphers: e.target.checked }))}
+              />
+              <Hint>
+                <span className="muted small">
+                  prefer AES-GCM / ChaCha20 for shells and file transfers (still encrypted; can be a bit quicker). Saving
+                  reconnects open SSH sessions
+                </span>
+              </Hint>
+            </label>
             <label>Developer mode</label>
             <label className="inline">
               <input

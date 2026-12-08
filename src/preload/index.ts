@@ -59,6 +59,7 @@ const api: AppApi = {
   downloadFiles: (id, remotePaths) => ipcRenderer.invoke('files:download', id, remotePaths),
   dragFiles: (id, remotePaths) => ipcRenderer.invoke('files:drag', id, remotePaths),
   renameFile: (id, from, to) => ipcRenderer.invoke('files:rename', id, from, to),
+  removeFiles: (id, remotePaths) => ipcRenderer.invoke('files:remove', id, remotePaths),
   readRemoteFile: async (id, p, maxBytes, onProgress) => {
     if (!onProgress) return ipcRenderer.invoke('files:read', id, p, maxBytes)
     const token = ++readToken

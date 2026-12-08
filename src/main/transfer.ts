@@ -17,6 +17,11 @@ interface FileItem {
   size: number
 }
 
+/** How many files to put/get at once over one SFTP channel. */
+const TRANSFER_CONCURRENCY = 8
+/** How many symlink targets to resolve at once when listing a folder. */
+const LIST_STAT_CONCURRENCY = 24
+
 /** SFTP resolves relative paths against the login user's home, so `~/x` becomes `x`. */
 export function sftpPath(p: string): string {
   const t = p.trim().replace(/\/+$/, '') || '/'
@@ -36,14 +41,38 @@ async function remoteStat(sftp: SFTPWrapper, p: string): Promise<Stats | null> {
   }
 }
 
-async function remoteMkdirp(sftp: SFTPWrapper, dir: string): Promise<void> {
+/** Runs `worker` over `items` with at most `concurrency` in flight. */
+async function mapPool<T>(items: T[], concurrency: number, worker: (item: T, index: number) => Promise<void>): Promise<void> {
+  if (items.length === 0) return
+  let next = 0
+  const runners = Array.from({ length: Math.min(concurrency, items.length) }, async () => {
+    for (;;) {
+      const i = next++
+      if (i >= items.length) return
+      await worker(items[i], i)
+    }
+  })
+  await Promise.all(runners)
+}
+
+/**
+ * Creates `dir` and its parents. `ensured` remembers paths already known to exist so a multi-file upload
+ * does not re-stat the same parent for every file.
+ */
+async function remoteMkdirp(sftp: SFTPWrapper, dir: string, ensured: Set<string> = new Set()): Promise<void> {
+  if (!dir || dir === '.' || ensured.has(dir)) return
   let current = dir.startsWith('/') ? '/' : ''
   for (const part of dir.split('/').filter(Boolean)) {
     current = current ? path.posix.join(current, part) : part
+    if (ensured.has(current)) continue
     const st = await remoteStat(sftp, current)
-    if (st?.isDirectory()) continue
+    if (st?.isDirectory()) {
+      ensured.add(current)
+      continue
+    }
     if (st) throw new Error(`${current} on the device is a file, not a folder`)
     await call<void>((cb) => sftp.mkdir(current, cb))
+    ensured.add(current)
   }
 }
 
@@ -53,12 +82,24 @@ async function copyAll(
   progress: Progress
 ): Promise<Transferred> {
   const total = items.reduce((n, f) => n + f.size, 0)
-  let done = 0
-  for (const item of items) {
-    await copy(item, (n) => progress(done + n, total))
-    done += item.size
-    progress(done, total)
+  let completed = 0
+  const inFlight = new Map<number, number>()
+  const report = (): void => {
+    let flying = 0
+    for (const n of inFlight.values()) flying += n
+    progress(completed + flying, total)
   }
+  progress(0, total)
+  await mapPool(items, TRANSFER_CONCURRENCY, async (item, i) => {
+    inFlight.set(i, 0)
+    await copy(item, (n) => {
+      inFlight.set(i, n)
+      report()
+    })
+    completed += item.size
+    inFlight.delete(i)
+    report()
+  })
   return { files: items.length, bytes: total }
 }
 
@@ -66,16 +107,14 @@ async function copyAll(
 export async function listDir(sftp: SFTPWrapper, dir: string): Promise<RemoteListing> {
   const real = await call<string>((cb) => sftp.realpath(sftpPath(dir), cb))
   const raw = await call<{ filename: string; attrs: Stats }[]>((cb) => sftp.readdir(real, cb))
-  const entries = await Promise.all(
-    raw
-      .filter((e) => e.filename !== '.' && e.filename !== '..')
-      .map(async ({ filename, attrs }): Promise<RemoteEntry> => {
-        const link = attrs.isSymbolicLink()
-        const target = link ? await remoteStat(sftp, path.posix.join(real, filename)) : attrs
-        const kind = target?.isDirectory() ? 'dir' : target?.isFile() ? 'file' : 'other'
-        return { name: filename, kind, ...(link ? { link } : {}), size: target?.size ?? 0, mtime: (target ?? attrs).mtime ?? 0 }
-      })
-  )
+  const rows = raw.filter((e) => e.filename !== '.' && e.filename !== '..')
+  const entries: RemoteEntry[] = new Array(rows.length)
+  await mapPool(rows, LIST_STAT_CONCURRENCY, async ({ filename, attrs }, i) => {
+    const link = attrs.isSymbolicLink()
+    const target = link ? await remoteStat(sftp, path.posix.join(real, filename)) : attrs
+    const kind = target?.isDirectory() ? 'dir' : target?.isFile() ? 'file' : 'other'
+    entries[i] = { name: filename, kind, ...(link ? { link } : {}), size: target?.size ?? 0, mtime: (target ?? attrs).mtime ?? 0 }
+  })
   const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' })
   entries.sort((a, b) => Number(b.kind === 'dir') - Number(a.kind === 'dir') || collator.compare(a.name, b.name))
   return { path: real, entries }
@@ -138,6 +177,24 @@ export async function renameRemote(sftp: SFTPWrapper, from: string, to: string):
   await call<void>((cb) => sftp.rename(from, to, cb))
 }
 
+/** Deletes a device file or folder (folders recursively). Refuses `/`. */
+export async function removeRemote(sftp: SFTPWrapper, remote: string): Promise<void> {
+  const p = remote.replace(/\/+$/, '') || '/'
+  if (p === '/' || p === '.' || p === '..') throw new Error('Cannot delete that path')
+  const st = await remoteStat(sftp, p)
+  if (!st) throw new Error(`${path.posix.basename(p)} not found on the device`)
+  if (st.isDirectory()) {
+    const entries = await call<{ filename: string; attrs: Stats }[]>((cb) => sftp.readdir(p, cb))
+    for (const entry of entries) {
+      if (entry.filename === '.' || entry.filename === '..') continue
+      await removeRemote(sftp, path.posix.join(p, entry.filename))
+    }
+    await call<void>((cb) => sftp.rmdir(p, cb))
+  } else {
+    await call<void>((cb) => sftp.unlink(p, cb))
+  }
+}
+
 /** Copies a file or folder on this PC into `remoteDir` on the device, creating folders as needed. */
 export async function upload(sftp: SFTPWrapper, local: string, remoteDir: string, progress: Progress): Promise<Transferred> {
   let st: fs.Stats
@@ -161,8 +218,10 @@ export async function upload(sftp: SFTPWrapper, local: string, remoteDir: string
   if (st.isDirectory()) walk(local, base)
   else items.push({ from: local, to: base, size: st.size })
 
-  await remoteMkdirp(sftp, remoteDir)
-  for (const d of dirs) await remoteMkdirp(sftp, path.posix.join(remoteDir, d))
+  const ensured = new Set<string>()
+  await remoteMkdirp(sftp, remoteDir, ensured)
+  dirs.sort((a, b) => a.split('/').length - b.split('/').length || a.localeCompare(b))
+  for (const d of dirs) await remoteMkdirp(sftp, path.posix.join(remoteDir, d), ensured)
   return copyAll(
     items,
     (item, step) =>
@@ -181,12 +240,18 @@ export async function download(sftp: SFTPWrapper, remote: string, localDir: stri
   const walk = async (abs: string, rel: string): Promise<void> => {
     dirs.push(rel)
     const entries = await call<{ filename: string; attrs: Stats }[]>((cb) => sftp.readdir(abs, cb))
-    for (const entry of entries) {
-      const childAbs = path.posix.join(abs, entry.filename)
-      const childRel = path.join(rel, entry.filename)
-      const attrs = entry.attrs.isSymbolicLink() ? await remoteStat(sftp, childAbs) : entry.attrs
-      if (attrs?.isDirectory()) await walk(childAbs, childRel)
-      else if (attrs?.isFile()) items.push({ from: childAbs, to: childRel, size: attrs.size })
+    // Resolve symlink targets in parallel, then recurse into directories.
+    const kids = await Promise.all(
+      entries.map(async (entry) => {
+        const childAbs = path.posix.join(abs, entry.filename)
+        const attrs = entry.attrs.isSymbolicLink() ? await remoteStat(sftp, childAbs) : entry.attrs
+        return { name: entry.filename, childAbs, attrs }
+      })
+    )
+    for (const kid of kids) {
+      const childRel = path.join(rel, kid.name)
+      if (kid.attrs?.isDirectory()) await walk(kid.childAbs, childRel)
+      else if (kid.attrs?.isFile()) items.push({ from: kid.childAbs, to: childRel, size: kid.attrs.size })
     }
   }
   if (st.isDirectory()) await walk(remote, base)

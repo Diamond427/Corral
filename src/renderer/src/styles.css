@@ -1566,10 +1566,78 @@ pre.output {
   min-width: 240px;
   position: relative;
   background: #0a0c0f;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+.term-find {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 8px;
+  border-bottom: 1px solid var(--border);
+  background: var(--panel);
+  z-index: 2;
+}
+.term-find input {
+  flex: 1;
+  min-width: 0;
+  height: 26px;
+  font-size: var(--fs-sm);
+}
+.term-find button {
+  height: 26px;
+  min-width: 26px;
+  padding: 0 6px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--panel-2);
+  color: var(--text);
+  cursor: pointer;
+}
+.term-find button:hover {
+  background: var(--hover);
+}
+.term-find-count {
+  flex-shrink: 0;
+  min-width: 5.5em;
+  text-align: right;
+  font-size: var(--fs-xs);
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.term-find-count.miss {
+  color: var(--crit);
+}
+.term-highlight-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 8px;
+  max-height: 240px;
+  overflow-y: auto;
+}
+.term-highlight-row {
+  display: grid;
+  grid-template-columns: 1fr 110px 16px auto;
+  gap: 6px;
+  align-items: center;
+}
+.term-highlight-row input {
+  min-width: 0;
+}
+.term-swatch {
+  width: 14px;
+  height: 14px;
+  border-radius: 3px;
+  border: 1px solid var(--border-strong);
 }
 .terminal {
-  position: absolute;
-  inset: 10px 6px 6px 12px;
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  margin: 10px 6px 6px 12px;
 }
 .terminal-overlay {
   position: absolute;
@@ -1581,6 +1649,7 @@ pre.output {
   justify-content: center;
   background: rgba(10, 12, 15, 0.82);
   color: var(--muted);
+  z-index: 1;
 }
 /* Side bar widths come from the splitters (--files-w, --side-w); in a narrow window they give way to the terminal. */
 .side {
@@ -1790,6 +1859,11 @@ pre.output {
 }
 .files-bar .icon-button:hover:not(:disabled) {
   color: var(--text);
+}
+.files-bar .icon-button.on {
+  color: var(--accent);
+  background: var(--panel-2);
+  border-color: var(--border);
 }
 .files-path {
   padding: 0 8px 8px;

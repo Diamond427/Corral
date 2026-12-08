@@ -1,7 +1,7 @@
 import fs from 'node:fs'
 import net from 'node:net'
 import { randomUUID } from 'node:crypto'
-import { Client, type ClientChannel, type ConnectConfig, type SFTPWrapper } from 'ssh2'
+import { Client, type Algorithms, type ClientChannel, type ConnectConfig, type SFTPWrapper } from 'ssh2'
 import type { AppConfig, DeviceConfig, DeviceStatus, ExecResult } from '../shared/types'
 import { getDevicePassword } from './config'
 import { forgetHostKey, verifyHostKey } from './knownHosts'
@@ -11,6 +11,19 @@ const MAX_OUTPUT = 1_000_000
 const PORT_TIMEOUT_MS = 2000
 /** An SSH session nobody is using is closed after this long. */
 const IDLE_CLOSE_MS = 60_000
+
+/**
+ * Prefer modern AEAD / CTR ciphers (usually the quickest on PCs with AES-NI and on Jetsons). Still encrypted;
+ * listed first so negotiation picks them when the device supports them.
+ */
+const FAST_SSH_CIPHERS: NonNullable<Algorithms['cipher']> = [
+  'aes128-gcm@openssh.com',
+  'aes256-gcm@openssh.com',
+  'chacha20-poly1305@openssh.com',
+  'aes128-ctr',
+  'aes192-ctr',
+  'aes256-ctr'
+]
 
 export interface ShellSink {
   onData(data: string): void
@@ -50,6 +63,9 @@ class DeviceConnection {
   status: DeviceStatus
   private client: Client | null = null
   private connecting: Promise<Client> | null = null
+  /** Reused across list/upload/download so each folder open doesn't open a new SFTP channel. */
+  private sftp: SFTPWrapper | null = null
+  private sftpOpening: Promise<SFTPWrapper> | null = null
   private pollTimer: NodeJS.Timeout | null = null
   private idleTimer: NodeJS.Timeout | null = null
   private probing = false
@@ -60,6 +76,7 @@ class DeviceConnection {
   constructor(
     readonly cfg: DeviceConfig,
     readonly pollIntervalMs: number,
+    readonly fastSshCiphers: boolean,
     private emit: (s: DeviceStatus) => void,
     private onDisconnect: () => void
   ) {
@@ -112,10 +129,48 @@ class DeviceConnection {
   private closeSession(): void {
     if (this.idleTimer) clearTimeout(this.idleTimer)
     this.idleTimer = null
+    const sftp = this.sftp
+    this.sftp = null
+    this.sftpOpening = null
+    try {
+      sftp?.end()
+    } catch {
+      /* already closed */
+    }
     const client = this.client
     this.client = null
     this.connecting = null
     client?.end()
+  }
+
+  /** Opens one SFTP channel and keeps it for later file-browser / transfer calls. */
+  private getSftp(): Promise<SFTPWrapper> {
+    if (this.sftp) return Promise.resolve(this.sftp)
+    if (this.sftpOpening) return this.sftpOpening
+    this.sftpOpening = (async () => {
+      try {
+        const client = await this.session()
+        const sftp = await new Promise<SFTPWrapper>((resolve, reject) =>
+          client.sftp((err, s) => (err ? reject(err) : resolve(s)))
+        )
+        if (this.stopped || !this.client) {
+          try {
+            sftp.end()
+          } catch {
+            /* ignore */
+          }
+          throw new Error('Device disconnected')
+        }
+        sftp.on('close', () => {
+          if (this.sftp === sftp) this.sftp = null
+        })
+        this.sftp = sftp
+        return sftp
+      } finally {
+        this.sftpOpening = null
+      }
+    })()
+    return this.sftpOpening
   }
 
   private acquire(): void {
@@ -143,7 +198,8 @@ class DeviceConnection {
       readyTimeout: 8000,
       keepaliveInterval: 5000,
       keepaliveCountMax: 3,
-      hostHash: 'sha256'
+      hostHash: 'sha256',
+      ...(this.fastSshCiphers ? { algorithms: { cipher: FAST_SSH_CIPHERS } } : {})
     }
     try {
       if (!this.cfg.username) throw new Error('No username (set a default username in Settings)')
@@ -256,20 +312,13 @@ class DeviceConnection {
     }
   }
 
-  /** Opens an SFTP channel for the duration of `fn`. */
+  /** Runs `fn` on a reused SFTP channel (opened on first use, closed with the SSH session). */
   async withSftp<T>(fn: (sftp: SFTPWrapper) => Promise<T>): Promise<T> {
     if (this.status.state !== 'online') throw new Error('Device is not reachable')
     this.acquire()
     try {
-      const client = await this.session()
-      const sftp = await new Promise<SFTPWrapper>((resolve, reject) =>
-        client.sftp((err, s) => (err ? reject(err) : resolve(s)))
-      )
-      try {
-        return await fn(sftp)
-      } finally {
-        sftp.end()
-      }
+      const sftp = await this.getSftp()
+      return await fn(sftp)
     } finally {
       this.release()
     }
@@ -302,10 +351,13 @@ export class DeviceManager {
   apply(config: AppConfig, forceRestart: ReadonlySet<string> = new Set()): void {
     const devices = config.devices.map((d) => ({ ...d, username: d.username || config.defaultUsername }))
     const next = new Map(devices.map((d) => [d.id, d]))
+    const fast = config.fastSshCiphers !== false
     for (const [id, conn] of this.devices) {
       const cfg = next.get(id)
       const changed =
-        !cfg || connectionKey(cfg, config.pollIntervalMs) !== connectionKey(conn.cfg, conn.pollIntervalMs)
+        !cfg ||
+        connectionKey(cfg, config.pollIntervalMs, fast) !==
+          connectionKey(conn.cfg, conn.pollIntervalMs, conn.fastSshCiphers)
       if (changed || forceRestart.has(id)) {
         conn.stop()
         this.devices.delete(id)
@@ -313,7 +365,7 @@ export class DeviceManager {
     }
     for (const cfg of devices) {
       if (this.devices.has(cfg.id)) continue
-      const conn = new DeviceConnection(cfg, config.pollIntervalMs, this.emit, () => this.closeDeviceShells(cfg.id))
+      const conn = new DeviceConnection(cfg, config.pollIntervalMs, fast, this.emit, () => this.closeDeviceShells(cfg.id))
       this.devices.set(cfg.id, conn)
       conn.start()
     }
@@ -396,6 +448,6 @@ export class DeviceManager {
   }
 }
 
-function connectionKey(cfg: DeviceConfig, pollIntervalMs: number): string {
-  return JSON.stringify([cfg.host, cfg.port, cfg.username, cfg.auth, cfg.privateKeyPath, pollIntervalMs])
+function connectionKey(cfg: DeviceConfig, pollIntervalMs: number, fastSshCiphers: boolean): string {
+  return JSON.stringify([cfg.host, cfg.port, cfg.username, cfg.auth, cfg.privateKeyPath, pollIntervalMs, fastSshCiphers])
 }

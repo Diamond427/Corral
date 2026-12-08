@@ -3,12 +3,25 @@ import { formatBytes } from '../../shared/checkTree'
 import type { RemoteEntry, RemoteListing } from '../../shared/types'
 import { api, errorText } from './api'
 import FilePreview, { confirmPreviewSize, previewKind } from './FilePreview'
-import { DownloadIcon, EyeIcon, EyeOffIcon, FileIcon, FolderIcon, HomeIcon, RefreshIcon, UpIcon, UploadIcon } from './icons'
+import {
+  DownloadIcon,
+  EyeIcon,
+  EyeOffIcon,
+  FileIcon,
+  FolderIcon,
+  FollowDirIcon,
+  HomeIcon,
+  RefreshIcon,
+  UpIcon,
+  UploadIcon
+} from './icons'
 
 interface Props {
   deviceId: string
   online: boolean
   hidden: boolean
+  /** Latest working directory reported by the terminal (OSC 7), when available. */
+  terminalCwd?: string | null
   /** Types `cd <folder>` into the terminal. */
   onCd(path: string): void
 }
@@ -17,6 +30,7 @@ type Status = { kind: 'busy' | 'ok' | 'error'; text: string; openDir?: string }
 type Menu = { x: number; y: number; onItem: boolean }
 
 const HIDDEN_KEY = 'jm.showHiddenFiles'
+const FOLLOW_KEY = 'jm.followTerminalDir'
 /** Dragging out copies to a temporary folder first; beyond this the user should use Download… instead. */
 const DRAG_MAX_BYTES = 200 * 1024 * 1024
 /** A pause longer than this starts a new type-to-select search. */
@@ -29,12 +43,13 @@ const parent = (dir: string): string => dir.slice(0, dir.lastIndexOf('/')) || '/
 let draggingOut = false
 
 /** Left side bar of the device screen: browse the device's folders over SFTP, preview, rename, download, upload. */
-export default function FileBrowser({ deviceId, online, hidden, onCd }: Props): React.JSX.Element {
+export default function FileBrowser({ deviceId, online, hidden, terminalCwd, onCd }: Props): React.JSX.Element {
   const [listing, setListing] = useState<RemoteListing | null>(null)
   const [pathInput, setPathInput] = useState('~')
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [showHidden, setShowHidden] = useState(() => localStorage.getItem(HIDDEN_KEY) === '1')
+  const [followTerminal, setFollowTerminal] = useState(() => localStorage.getItem(FOLLOW_KEY) === '1')
   const [selected, setSelected] = useState<string[]>([])
   /** Where Shift+click / Shift+arrow ranges start. */
   const [anchor, setAnchor] = useState<string | null>(null)
@@ -50,6 +65,7 @@ export default function FileBrowser({ deviceId, online, hidden, onCd }: Props): 
   const request = useRef(0)
   const typed = useRef({ text: '', at: 0 })
   const typedTimer = useRef<ReturnType<typeof setTimeout>>(undefined)
+  const listingPath = useRef<string | null>(null)
   /** What's been typed to select a row, shown briefly; `miss` when nothing matches. */
   const [typedShown, setTypedShown] = useState<{ text: string; miss: boolean } | null>(null)
 
@@ -59,38 +75,51 @@ export default function FileBrowser({ deviceId, online, hidden, onCd }: Props): 
     setCursor(name)
   }
 
-  const load = useCallback(
-    async (dir: string, select: string | null = null): Promise<void> => {
-      const id = ++request.current
-      setLoading(true)
-      try {
-        const next = await api.listFiles(deviceId, dir)
-        if (id !== request.current) return
-        setListing(next)
-        setPathInput(next.path)
-        setSelected(select ? [select] : [])
-        setAnchor(select)
-        setCursor(select)
-        setRenaming(null)
-        setError(null)
-        typed.current = { text: '', at: 0 }
-        setTypedShown(null)
-      } catch (err) {
-        if (id !== request.current) return
-        setError(errorText(err))
-        setPathInput(listing?.path ?? dir)
-      } finally {
-        if (id === request.current) setLoading(false)
-      }
-    },
-    [deviceId, listing?.path]
-  )
+  const load = useCallback(async (dir: string, select: string | null = null): Promise<void> => {
+    const id = ++request.current
+    setLoading(true)
+    try {
+      const next = await api.listFiles(deviceId, dir)
+      if (id !== request.current) return
+      listingPath.current = next.path
+      setListing(next)
+      setPathInput(next.path)
+      setSelected(select ? [select] : [])
+      setAnchor(select)
+      setCursor(select)
+      setRenaming(null)
+      setError(null)
+      typed.current = { text: '', at: 0 }
+      setTypedShown(null)
+    } catch (err) {
+      if (id !== request.current) return
+      setError(errorText(err))
+      setPathInput(listingPath.current ?? dir)
+    } finally {
+      if (id === request.current) setLoading(false)
+    }
+  }, [deviceId])
+
+  /** User-driven navigation turns off “follow terminal” so browsing isn't yanked back. */
+  const browse = (dir: string, select: string | null = null): void => {
+    if (followTerminal) {
+      localStorage.setItem(FOLLOW_KEY, '0')
+      setFollowTerminal(false)
+    }
+    void load(dir, select)
+  }
 
   const current = listing?.path
   useEffect(() => {
     if (online) void load(current ?? '~')
     // Reload only when the device comes (back) online.
   }, [online])
+
+  useEffect(() => {
+    if (!followTerminal || !terminalCwd || !online) return
+    if (listingPath.current === terminalCwd) return
+    void load(terminalCwd)
+  }, [followTerminal, terminalCwd, online, load])
 
   useEffect(() => {
     if (!menu) return
@@ -137,12 +166,12 @@ export default function FileBrowser({ deviceId, online, hidden, onCd }: Props): 
 
   const open = (e: RemoteEntry): void => {
     if (!listing) return
-    if (e.kind === 'dir') void load(join(listing.path, e.name))
+    if (e.kind === 'dir') browse(join(listing.path, e.name))
     else openPreview(e)
   }
 
   const up = (): void => {
-    if (listing && listing.path !== '/') void load(parent(listing.path), listing.path.slice(listing.path.lastIndexOf('/') + 1))
+    if (listing && listing.path !== '/') browse(parent(listing.path), listing.path.slice(listing.path.lastIndexOf('/') + 1))
   }
 
   const uploadInto = async (local?: string[]): Promise<void> => {
@@ -269,9 +298,33 @@ export default function FileBrowser({ deviceId, online, hidden, onCd }: Props): 
         if (chosen.length === 1) startRename(chosen[0].name)
         else if (cursor && chosen.length === 0) startRename(cursor)
         return
+      case 'Delete':
+        ev.preventDefault()
+        if (chosen.length > 0) void remove(chosen)
+        return
       case 'Escape':
         setSelected([])
         return
+    }
+  }
+
+  const remove = async (list: RemoteEntry[]): Promise<void> => {
+    if (!listing || list.length === 0 || busy) return
+    const label =
+      list.length === 1
+        ? list[0].kind === 'dir'
+          ? `"${list[0].name}" and everything in it`
+          : `"${list[0].name}"`
+        : `${list.length} items`
+    if (!confirm(`Delete ${label} from the device? This cannot be undone.`)) return
+    setStatus({ kind: 'busy', text: `Deleting ${list.length === 1 ? list[0].name : `${list.length} items`}…` })
+    try {
+      await api.removeFiles(deviceId, paths(list))
+      setStatus({ kind: 'ok', text: `Deleted ${list.length === 1 ? list[0].name : `${list.length} items`}.` })
+      await load(listing.path)
+    } catch (err) {
+      setStatus({ kind: 'error', text: `Delete failed: ${errorText(err)}` })
+      await load(listing.path, selected[0] ?? null)
     }
   }
 
@@ -332,7 +385,7 @@ export default function FileBrowser({ deviceId, online, hidden, onCd }: Props): 
         <button className="icon-button" title="Up one folder (Backspace)" disabled={!online || !listing || listing.path === '/'} onClick={up}>
           <UpIcon size={16} />
         </button>
-        <button className="icon-button" title="Home folder" disabled={!online} onClick={() => void load('~')}>
+        <button className="icon-button" title="Home folder" disabled={!online} onClick={() => browse('~')}>
           <HomeIcon size={16} />
         </button>
         <button
@@ -362,6 +415,24 @@ export default function FileBrowser({ deviceId, online, hidden, onCd }: Props): 
         </button>
         <div className="spacer" />
         <button
+          className={`icon-button ${followTerminal ? 'on' : ''}`}
+          title={
+            followTerminal
+              ? 'Following the terminal folder (click to stop)'
+              : 'Follow terminal directory (show the folder the shell is in)'
+          }
+          aria-pressed={followTerminal}
+          aria-label="Follow terminal directory"
+          disabled={!online}
+          onClick={() => {
+            const next = !followTerminal
+            localStorage.setItem(FOLLOW_KEY, next ? '1' : '0')
+            setFollowTerminal(next)
+          }}
+        >
+          <FollowDirIcon size={16} />
+        </button>
+        <button
           className={`icon-button ${showHidden ? 'on' : ''}`}
           title={showHidden ? 'Hidden files shown (click to hide)' : 'Hidden files not shown (click to show)'}
           aria-pressed={showHidden}
@@ -377,7 +448,7 @@ export default function FileBrowser({ deviceId, online, hidden, onCd }: Props): 
         className="files-path"
         onSubmit={(e) => {
           e.preventDefault()
-          if (pathInput.trim()) void load(pathInput.trim())
+          if (pathInput.trim()) browse(pathInput.trim())
         }}
       >
         <input
@@ -527,6 +598,11 @@ export default function FileBrowser({ deviceId, online, hidden, onCd }: Props): 
             <button onClick={() => listing && onCd(single ? join(listing.path, single.name) : listing.path)}>Open in terminal</button>
           )}
           {menu.onItem && single && <button onClick={() => startRename(single.name)}>Rename (F2)</button>}
+          {menu.onItem && (
+            <button className="danger" disabled={busy || chosen.length === 0} onClick={() => void remove(chosen)}>
+              {chosen.length > 1 ? `Delete ${chosen.length} items` : 'Delete'}
+            </button>
+          )}
           {!menu.onItem && (
             <button disabled={busy} onClick={() => void uploadInto()}>
               Upload files here…

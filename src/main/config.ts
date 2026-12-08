@@ -16,6 +16,8 @@ interface StoredConfig {
   developerMode: boolean
   /** Programs, checks and actions can be viewed and edited; normal mode only uses them. */
   expertMode: boolean
+  /** Prefer faster SSH ciphers for shells and transfers (still encrypted). */
+  fastSshCiphers: boolean
   defaultUsername: string
   devices: StoredDevice[]
   buttons: CustomButton[]
@@ -37,6 +39,7 @@ const DEFAULT_CONFIG: StoredConfig = {
   verbose: false,
   developerMode: false,
   expertMode: false,
+  fastSshCiphers: true,
   defaultUsername: 'nvidia',
   devices: [],
   buttons: DEFAULT_BUTTONS,
@@ -109,6 +112,8 @@ export function loadConfig(): void {
     developerMode: raw.developerMode === true,
     // Settings saved before the mode existed were made by someone who edits programs: keep that.
     expertMode: hasConfig ? raw.expertMode !== false : DEFAULT_CONFIG.expertMode,
+    // Missing in older config.json → on (faster AES-GCM / ChaCha20).
+    fastSshCiphers: raw.fastSshCiphers !== false,
     defaultUsername: raw.defaultUsername ?? DEFAULT_CONFIG.defaultUsername,
     devices: raw.devices ?? [],
     buttons: raw.buttons ?? DEFAULT_BUTTONS,
@@ -158,6 +163,7 @@ export function getPublicConfig(): AppConfig {
     verbose: stored.verbose,
     developerMode: stored.developerMode,
     expertMode: stored.expertMode,
+    fastSshCiphers: stored.fastSshCiphers,
     defaultUsername: stored.defaultUsername,
     hasDefaultPassword: !!secrets?.defaultPassword,
     buttons: stored.buttons,
@@ -188,6 +194,7 @@ export function saveConfig(next: AppConfig): AppConfig {
     verbose: next.verbose === true,
     developerMode: next.developerMode === true,
     expertMode: next.expertMode === true,
+    fastSshCiphers: next.fastSshCiphers !== false,
     defaultUsername: next.defaultUsername.trim(),
     buttons: next.buttons,
     checks: normalizeChecks(next.checks, (msg) => {

@@ -157,6 +157,7 @@ export default function DeviceView(props: Props): React.JSX.Element {
   const source = config
   const expert = config.expertMode
   const terminal = useRef<TerminalHandle>(null)
+  const [termCwd, setTermCwd] = useState<string | null>(null)
   const program = programOf(source, device)
   const actions = deviceActions(source, device)
   const busy = actionRun?.state === 'running'
@@ -271,12 +272,14 @@ export default function DeviceView(props: Props): React.JSX.Element {
           deviceId={device.id}
           online={online}
           hidden={!showFiles}
+          terminalCwd={termCwd}
           onCd={(p) => {
+            setTermCwd(p)
             if (!terminal.current?.run(`cd ${shellQuote(p)}`)) alert('No terminal session is open.')
           }}
         />
         {showFiles && <Splitter side="left" min={MIN_FILES} onResize={setFilesWidth} onDone={saveFilesWidth} />}
-        <Terminal ref={terminal} deviceId={device.id} online={online} active={active} />
+        <Terminal ref={terminal} deviceId={device.id} online={online} active={active} onCwd={setTermCwd} />
         {showPanel && <Splitter side="right" min={MIN_PANEL} onResize={setPanelWidth} onDone={savePanelWidth} />}
 
         <aside className="side" hidden={!showPanel}>

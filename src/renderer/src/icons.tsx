@@ -199,6 +199,16 @@ export const EyeOffIcon = (p: IconProps): React.JSX.Element => (
   </Stroke>
 )
 
+/** File browser: keep the shown folder in sync with the terminal's working directory. */
+export const FollowDirIcon = (p: IconProps): React.JSX.Element => (
+  <Stroke {...p}>
+    <path d="M4 5h3v14H4" />
+    <path d="M7 12h6" />
+    <polyline points="11 8 15 12 11 16" />
+    <path d="M17 7h2a1 1 0 0 1 1 1v8a1 1 0 0 1-1 1h-2" />
+  </Stroke>
+)
+
 export const CloseIcon = (): React.JSX.Element => (
   <svg viewBox="0 0 10 10" width="10" height="10" aria-hidden="true">
     <path d="M1.5 1.5l7 7M8.5 1.5l-7 7" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />

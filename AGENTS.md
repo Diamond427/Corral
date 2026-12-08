@@ -31,7 +31,10 @@ This file is the context for any AI agent or developer continuing the work. Keep
     the switch unless a right password was given since (one switch per password, reset on Lock).
   - **Mock devices (127.x.x.x) are hidden everywhere while developer mode is off** (not deleted): App passes pages
     a `view` config without them, and its `save` adds them back.
-  - Right-click in the terminal copies the selection (and clears it); Ctrl+Shift+C / V copy and paste.
+  - Right-click in the terminal copies the selection (and clears it); **Shift+right-click** opens a context menu
+    (Copy selected / Copy all / Find text… / Paste / Clear screen / Terminal settings…). Ctrl+Shift+C / V copy and
+    paste; Ctrl+Shift+F opens Find (highlights all matches and shows a count). Ctrl+scroll zooms the terminal font
+    (`jm.termFontSize`). Terminal settings can color words in new output (`jm.termHighlights`, e.g. “success” green).
   - Text is **not selectable** (`body { user-select: none }`) except inputs, textareas, code editors, the
     terminal and command output (`pre.output`, or add class `selectable`).
   - Code is edited in **Monaco** (the VS Code editor, `CodeEditor.tsx`): bash for Run command steps, JavaScript with
@@ -129,7 +132,8 @@ in `src/main/index.ts`.
   (portable: `PORTABLE_EXECUTABLE_DIR`), project root in dev; a `jetson-checks.json` there is copied to it once
   when it's missing.
 - `devices.ts` — `DeviceManager`: TCP status polling of port 22; lazy SSH connections closed after 60 s idle;
-  `exec(deviceId, cmd, sudo, timeoutMs)`; interactive shell for the terminal; `withSftp(deviceId, fn)`.
+  `exec(deviceId, cmd, sudo, timeoutMs)`; interactive shell for the terminal; `withSftp(deviceId, fn)` (reuses one
+  SFTP channel per SSH session until idle close).
 - `history.ts` — `History`: last 10 runs per check and per action plus the latest run per device, saved to
   `history.json` (debounced 1 s, flushed on quit). Recorded by `CheckRunner` when Run checks finishes on an online
   device (every check whose core checks were all measured, so checks inside groups get entries too), and by
@@ -152,11 +156,13 @@ in `src/main/index.ts`.
   "Try it" (IPC `functions:test`, runs the unsaved draft). The code runs on the PC with full Node rights (not a
   sandbox; it's the owner's code).
 - `transfer.ts` — SFTP `upload` (file or folder from PC into a remote folder, mkdir -p) and `download` (file or
-  folder from device into a local folder), with progress. `sftpPath` turns `~/x` into `x`. Also `listDir`,
-  `readHead` (first N bytes + size + mtime, for the preview), `writeRemote` (replaces a file's content for the
-  text editor, IPC `files:write`; passes the file's current mode because ssh2's write stream chmods to 0666
-  otherwise; with `expectMtime` it refuses with "changed on the device" if the file was modified since it was
-  read) and `renameRemote` (refuses an existing target).
+  folder from device into a local folder), with progress; both copy several files at once (concurrency 8) and
+  remember already-created remote parents so mkdir isn't re-stated per file. `sftpPath` turns `~/x` into `x`.
+  Also `listDir` (symlink targets resolved with bounded concurrency), `readHead` (first N bytes + size + mtime,
+  for the preview), `writeRemote` (replaces a file's content for the text editor, IPC `files:write`; passes the
+  file's current mode because ssh2's write stream chmods to 0666 otherwise; with `expectMtime` it refuses with
+  "changed on the device" if the file was modified since it was read) and `renameRemote` (refuses an existing
+  target).
 - `actions.ts` — `ActionRunner`: one run per device at a time, steps executed in order, first failure stops the
   chain and marks the rest skipped; Stop takes effect after the current step, except a running function step,
   which is ended at once (run state `stopped`). Function step args get `fillParams`; the step's message is the
@@ -192,12 +198,13 @@ in `src/main/index.ts`.
 - `LockScreen.tsx` — create/unlock vault.
 - `Dashboard.tsx` — device cards + FAB + right-click menu. `DeviceDialog.tsx` — add/edit device (IP, program,
   ▸ Advanced: port, username, group, auth, password/key), on the shared `Modal` (its form is `#device-form`).
-- `DeviceView.tsx` — device screen: file browser (left, shown by default), terminal (`Terminal.tsx`, xterm) in the
- middle, side panel (right, hidden by default) with Checks (Run checks, `CheckList.tsx`), Actions (the program's
- actions as one-line rows `.run-list` / `.run-item`: green play icon, name with "…", muted detail "N steps" /
- "Custom action" / "Running…"; + live run panel `RunView.tsx` with step states, output, Stop), Commands (custom
- buttons from Settings in the same rows, detail background / as root / terminal, amber icon when they ask
- first; + ad-hoc command), Output log. Two toggles at the right of the device header show/hide the side bars; the choice
+- `DeviceView.tsx` — device screen: file browser (left, shown by default), terminal (`Terminal.tsx`, xterm; Shift+
+ right-click menu, Find with all-match highlights + count, word color rules / Ctrl+scroll zoom in Terminal
+ settings, OSC 7 cwd → file browser follow) in the middle, side panel (right, hidden by default)
+ with Checks (Run checks, `CheckList.tsx`), Actions (the program's actions as one-line rows `.run-list` /
+ `.run-item`: green play icon, name with "…", muted detail "N steps" / "Custom action" / "Running…"; + live run
+ panel `RunView.tsx` with step states, output, Stop), Commands (custom buttons from Settings in the same rows,
+ detail background / as root / terminal, amber icon when they ask first; + ad-hoc command), Output log. Two toggles at the right of the device header show/hide the side bars; the choice
  is shared by all tabs and remembered (`jm.deviceFiles`, `jm.devicePanel` in localStorage). Both stay mounted
  (`hidden`), so the browser keeps its folder. While the panel is hidden its toggle shows a yellow dot during a
  running action/check and a red one after a failure. A `Splitter` between each side bar and the terminal resizes
@@ -208,9 +215,11 @@ in `src/main/index.ts`.
  referenced check opens itself) and each action row gets a pencil button shown on hover; both open `InspectDialog`,
  which shows the exported `CheckDialog` / `ActionDialog` / `CustomActionDialog` and saves through App's `save`.
 - `FileBrowser.tsx` — SFTP browser (IPC `files:list` → `listDir` in `transfer.ts`: realpath, folders first,
- links show their target's kind). Up / Home / Refresh / Upload / Download (the selected items) buttons, editable path, show-hidden toggle
- (`jm.showHiddenFiles`; eye / crossed eye icon). Multi-select like Explorer: Ctrl+click toggles, Shift+click
- selects a range, Ctrl+A, arrows (Shift extends), Escape clears; Enter opens, Backspace goes up, F2 renames.
+  links show their target's kind). Up / Home / Refresh / Upload / Download (the selected items) buttons, editable path,
+  **follow terminal directory** toggle (`jm.followTerminalDir`; when on, the list tracks the shell cwd from OSC 7 —
+  browsing manually turns it off), show-hidden toggle (`jm.showHiddenFiles`; eye / crossed eye icon). Multi-select
+  like Explorer: Ctrl+click toggles, Shift+click selects a range, Ctrl+A, arrows (Shift extends), Escape clears;
+  Enter opens, Backspace goes up, F2 renames.
  A ".." row heads every folder except `/` (double-click goes up; not selectable). Typing selects like Explorer
  (`typeToSelect`): first name starting with the typed text from the current row, the same letter again cycles,
  else a name containing it; a pause over 1 s (`TYPE_RESET_MS`) starts a new search; Backspace while typing edits
@@ -222,7 +231,8 @@ in `src/main/index.ts`.
  (`webUtils.getPathForFile` in the preload). Dragging rows out to Explorer (`files:drag`, max 200 MB) first
  downloads them into `%TEMP%\corral-drag\<uuid>`, then calls `webContents.startDrag` (so the mouse must
  stay down until the download is done; the status line says so); those folders are removed after an hour (at
- the next drag) and on quit. No delete on purpose.
+ the next drag) and on quit. Delete (menu or Delete key) removes files/folders on the device after confirm
+ (folders recursively).
 - `FilePreview.tsx` — file viewer dialog (`files:read` → `readHead`): text/code in Monaco (language by
  extension, `LANGUAGE_EXTENSIONS`: yaml, xml incl. ROS `.launch`/`.urdf`/`.xacro`, cpp incl. `.cu`, ini incl.
  systemd units, shell, powershell, go, rust, …; CSS/HTML language ids are avoided because their workers aren't
@@ -293,7 +303,8 @@ in `src/main/index.ts`.
   Try it.
 - `Settings.tsx` — default username/password, poll interval, **mode** (normal / expert, `AppConfig.expertMode`;
   a new install starts in normal mode, a config.json saved before the setting existed loads as expert), verbose
-  mode, **developer mode**, custom buttons.
+  mode, **fast SSH ciphers** (`AppConfig.fastSshCiphers`, default on: prefer AES-GCM / ChaCha20 for shells and
+  transfers; still encrypted), **developer mode**, custom buttons.
   With developer mode saved on, a **Mock devices** section starts/stops mock devices inside the app (IPC
   `mocks:*`, `startMocks` imported from `scripts/mock-jetsons.cjs`, always spread on 127.0.0.N, 1–30), adds the
  running ones as devices (user `nvidia`, own password, optional program) and removes devices on 127.x.x.x.
@@ -470,6 +481,10 @@ password.
  - Device tabs shrink to fit the title bar; drag a tab out to a new window or onto another Corral window to merge
  (Dec 2026).
  - Common checks/actions (every device); select program from the device side panel when none is set (Dec 2026).
+ - Faster file browser (reused SFTP channel) and parallel drag upload/download; terminal Shift+right-click menu
+   (copy / find); follow-terminal-directory toggle on the file browser (Dec 2026).
+ - Terminal find highlights all matches with a count; word color rules + Ctrl+scroll font zoom; file browser
+   delete (Dec 2026).
 
 ## Open items / ideas not done yet
 

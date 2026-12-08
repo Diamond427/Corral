@@ -343,6 +343,11 @@ export interface AppConfig {
   developerMode: boolean
   /** Shows the Programs, Checks and Actions pages and lets the device screen open checks and actions for editing. */
   expertMode: boolean
+  /**
+   * Prefer faster SSH ciphers (AES-GCM / ChaCha20) for shells and file transfers. Still encrypted; off uses the
+   * library defaults. Default on.
+   */
+  fastSshCiphers: boolean
   checks: Check[]
   actions: Action[]
   programs: Program[]
@@ -463,6 +468,8 @@ export interface AppApi {
   /** Copies device files or folders to a temporary folder and starts dragging them (drop into Explorer). */
   dragFiles(deviceId: string, remotePaths: string[]): Promise<void>
   renameFile(deviceId: string, from: string, to: string): Promise<void>
+  /** Deletes device files or folders (folders recursively). */
+  removeFiles(deviceId: string, remotePaths: string[]): Promise<void>
   /** Reads up to `maxBytes` of a device file, for previews; `onProgress` gets the bytes read so far. */
   readRemoteFile(
     deviceId: string,

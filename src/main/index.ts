@@ -34,7 +34,7 @@ import { DeviceManager, type ShellSink } from './devices'
 import { FunctionRunner } from './functions'
 import { History } from './history'
 import { APP_NAME, checksFilePath, configDir, useDataDir } from './paths'
-import { download, listDir, readHead, renameRemote, sftpPath, upload, writeRemote } from './transfer'
+import { download, listDir, readHead, removeRemote, renameRemote, sftpPath, upload, writeRemote } from './transfer'
 import { changeMaster, createVault, isUnlocked, lockVault, resetVault, unlockVault, vaultExists, verifyMaster } from './vault'
 
 /** Every open Corral window; device tabs can be dragged between them. */
@@ -320,6 +320,14 @@ function registerIpc(): void {
   ipcMain.handle('files:rename', (_e, id: string, from: string, to: string) => {
     requireUnlocked()
     return manager.withSftp(id, (sftp) => renameRemote(sftp, from, to))
+  })
+  ipcMain.handle('files:remove', async (_e, id: string, remotePaths: string[]) => {
+    requireUnlocked()
+    const paths = [...new Set(remotePaths.map((p) => p.trim()).filter(Boolean))]
+    if (paths.length === 0) return
+    await manager.withSftp(id, async (sftp) => {
+      for (const p of paths) await removeRemote(sftp, sftpPath(p))
+    })
   })
   ipcMain.handle('files:read', (e, id: string, p: string, maxBytes: number, token?: number) => {
     requireUnlocked()
