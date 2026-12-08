@@ -161,6 +161,18 @@ export const EditIcon = (p: IconProps): React.JSX.Element => (
   </Stroke>
 )
 
+export const FixIcon = (p: IconProps): React.JSX.Element => (
+  <Stroke {...p}>
+    <path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.8-3.8a6 6 0 0 1-7.9 7.9l-6.9 6.9a2.1 2.1 0 0 1-3-3l6.9-6.9a6 6 0 0 1 7.9-7.9z" />
+  </Stroke>
+)
+
+export const RedoIcon = (p: IconProps): React.JSX.Element => (
+  <Stroke {...p}>
+    <path d="M20 12a8 8 0 1 1-2.3-5.7M20 4v5h-5" />
+  </Stroke>
+)
+
 export const PlayIcon = ({ size = 18 }: IconProps): React.JSX.Element => (
   <svg viewBox="0 0 24 24" width={size} height={size} aria-hidden="true">
     <path d="M8 5.5v13a1 1 0 0 0 1.5.86l10.6-6.5a1 1 0 0 0 0-1.72L9.5 4.64A1 1 0 0 0 8 5.5z" fill="currentColor" />

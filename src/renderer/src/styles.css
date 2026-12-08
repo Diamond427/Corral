@@ -2118,6 +2118,9 @@ label.inline input:is([type='checkbox'], [type='radio']) {
 .campaign-table-head button {
   height: 28px;
   min-height: 0;
+  padding: 0 12px;
+  flex-shrink: 0;
+  font-size: var(--fs-sm);
 }
 .campaign-toolbar {
   margin-bottom: 12px;
@@ -2125,15 +2128,13 @@ label.inline input:is([type='checkbox'], [type='radio']) {
 .check:has(.check-fix) {
   grid-template-columns: 16px 1fr auto auto;
 }
-.check-fix {
+.check .check-fix {
   grid-column: 3;
   grid-row: 1;
   align-self: center;
+  width: 24px;
   height: 22px;
-  min-height: 0;
-  padding: 0 10px;
   color: var(--accent);
-  font-size: var(--fs-xs);
 }
 .check:has(.check-fix) .inspect-button {
   grid-column: 4;
@@ -2147,13 +2148,29 @@ label.inline input:is([type='checkbox'], [type='radio']) {
   flex: 1;
   min-width: 0;
 }
-.cell-fix {
+.campaign-table .cell-wrap .icon-button {
+  width: 28px;
   height: 30px;
-  min-height: 0;
-  padding: 0 10px;
-  flex-shrink: 0;
+  opacity: 1;
+}
+.campaign-table .cell-wrap .cell-fix {
+  border-color: var(--border);
+  background: var(--panel-2);
   color: var(--accent);
-  font-size: var(--fs-sm);
+}
+.campaign-table .cell-wrap .cell-fix:hover:not(:disabled) {
+  border-color: var(--border-strong);
+  background: var(--hover);
+}
+.campaign-table .cell-wrap .cell-redo {
+  color: var(--faint);
+}
+.campaign-table td:hover .cell-wrap .cell-redo {
+  color: var(--muted);
+}
+.campaign-table td .cell-wrap .cell-redo:hover {
+  background: var(--hover);
+  color: var(--text);
 }
 .cell-input {
   width: 100%;
@@ -2313,6 +2330,7 @@ label.inline input:is([type='checkbox'], [type='radio']) {
 .campaign-menu > button {
   height: 28px;
   min-height: 0;
+  padding: 0 12px;
   border-style: dashed;
   background: transparent;
   color: var(--muted);
@@ -2362,7 +2380,11 @@ label.inline input:is([type='checkbox'], [type='radio']) {
   font-size: var(--fs-sm);
   max-width: 220px;
 }
-.cell:hover:not(:disabled) {
+div.cell {
+  border: 1px solid transparent;
+  border-radius: var(--radius);
+}
+button.cell:hover:not(:disabled) {
   background: var(--hover);
   border-color: var(--border-strong);
 }

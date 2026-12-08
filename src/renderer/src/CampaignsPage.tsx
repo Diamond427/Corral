@@ -17,7 +17,7 @@ import {
 import { api, errorText } from './api'
 import { campaignSummary, count, selectedCampaign, visible } from './campaignState'
 import Fab from './Fab'
-import { PlayIcon } from './icons'
+import { FixIcon, PlayIcon, RedoIcon } from './icons'
 import Modal from './Modal'
 import RunParamsDialog from './RunParamsDialog'
 import { Hint } from './verbose'
@@ -356,10 +356,10 @@ export default function CampaignsPage(props: {
         </div>
         <Hint>
           <p className="muted small">
-            Each table has a row for each device and a column for each check, action or text note. Click a cell to run
-            it on that device, or use ▶ on a row, a column, or Run all. Each device runs its cells left to right, one at
-            a time; devices run in parallel. A cell that fails skips the rest of that device's row in the same run. A
-            failed check with a fix action shows a Fix button.
+            Each table has a row for each device and a column for each check, action or text note. Click an empty cell
+            to run it on that device, ↻ to run a cell again, or use ▶ on a row, a column, or Run all. Each device runs its
+            cells left to right, one at a time; devices run in parallel. A cell that fails skips the rest of that
+            device's row in the same run. A failed check with a fix action shows a fix (wrench) button.
           </p>
         </Hint>
         {campaign.tables.length === 0 && (
@@ -690,28 +690,46 @@ function TableView(props: {
                     col.kind === 'check' && (c?.state === 'fail' || c?.state === 'error')
                       ? actions.find((a) => a.id === (t as Check).fixActionId)
                       : undefined
+                  const runIt = (): void => run([{ deviceId: d.id, columnId: col.id }])
                   return (
                     <td key={col.id}>
-                      <div className={`cell-wrap ${fix ? 'fixable' : ''}`}>
-                        <button
-                          className={`cell ${c?.state ?? 'none'}`}
-                          disabled={busyState(c)}
-                          title={
-                            c ? cellTitle(c) : online(d) ? `Run ${t.name} on ${d.name}` : `${d.name} is not online`
-                          }
-                          onClick={() => run([{ deviceId: d.id, columnId: col.id }])}
-                        >
-                          <span className="cell-icon">{c ? CELL_ICON[c.state] : <PlayIcon size={10} />}</span>
-                          <span className="cell-text">{c ? cellText(c) : 'Run'}</span>
-                        </button>
+                      <div className="cell-wrap">
+                        {c ? (
+                          <div className={`cell ${c.state}`} title={cellTitle(c)}>
+                            <span className="cell-icon">{CELL_ICON[c.state]}</span>
+                            <span className="cell-text">{cellText(c)}</span>
+                          </div>
+                        ) : (
+                          <button
+                            className="cell none"
+                            title={online(d) ? `Run ${t.name} on ${d.name}` : `${d.name} is not online`}
+                            onClick={runIt}
+                          >
+                            <span className="cell-icon">
+                              <PlayIcon size={10} />
+                            </span>
+                            <span className="cell-text">Run</span>
+                          </button>
+                        )}
                         {fix && (
                           <button
-                            className="cell-fix"
+                            className="icon-button cell-fix"
                             disabled={!online(d)}
-                            title={online(d) ? `Run ${fix.name}, then check again` : `${d.name} is not online`}
+                            title={online(d) ? `Fix: run ${fix.name}, then check again` : `${d.name} is not online`}
+                            aria-label="Fix"
                             onClick={() => props.onFix({ deviceId: d.id, columnId: col.id }, fix)}
                           >
-                            Fix
+                            <FixIcon size={14} />
+                          </button>
+                        )}
+                        {c && !busyState(c) && (
+                          <button
+                            className="icon-button cell-redo"
+                            title={`${col.kind === 'check' ? 'Check' : 'Run'} again: ${t.name} on ${d.name}`}
+                            aria-label="Run again"
+                            onClick={runIt}
+                          >
+                            <RedoIcon size={14} />
                           </button>
                         )}
                       </div>

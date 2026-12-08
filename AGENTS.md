@@ -241,9 +241,10 @@ in `src/main/index.ts`.
  to rename; cells are inputs saved on blur / Enter, Escape reverts). "+ Device" menu: All / Online / Devices with
  <program> / Group <g> / each device; "+ Column" menu: Text column…, checks, then actions (one already in the
  table is disabled, except actions that ask for values: those open `RunParamsDialog` "Add column" and can appear
- several times with different values). Click a cell to run it; actions marked "Ask first" confirm before running.
- A failed check cell whose check has a fix action gets a **Fix** button (asks first, or `RunParamsDialog` "Run
- fix" for parameters). Menus are `position: fixed` (`MenuButton`) so the scroll box doesn't clip them; they close
+ several times with different values). An empty cell is a "Run" button; a cell with a result is not clickable
+ (so a finished deploy isn't re-run by accident) and gets a ↻ icon button (`RedoIcon`, "Check again" / "Run
+ again") next to it. Actions marked "Ask first" confirm before running. A failed check cell whose check has a fix
+ action gets a wrench icon button (`FixIcon`; asks first, or `RunParamsDialog` "Run fix" for parameters). Menus are `position: fixed` (`MenuButton`) so the scroll box doesn't clip them; they close
  on scroll / resize.
 - `ProgramsPage.tsx` — program list + dialog (name, devices using it, ordered checks list, ordered actions list).
 - `ChecksPage.tsx` — check list + `CheckDialog` (type: Checksum / File count / File size / Custom check /
@@ -315,7 +316,7 @@ in `src/main/index.ts`.
 
 - `Program { id, name, checkIds[], actionIds[] }` — order of `actionIds` is the button order.
 - `Check = CoreCheck | CheckGroup`. A check of its own may have `fixActionId` (an action or custom action, "Fix
- with" in its dialog): a failed check shows a Fix button on the device screen (`CheckList` `fixFor`, runs it like
+ with" in its dialog): a failed check shows a Fix (wrench icon) button on the device screen (`CheckList` `fixFor`, runs it like
  an action button) and in campaign cells. `withoutAction` / `withoutFunction` (`withoutFix`) and `consistent()`
  drop it when the action goes; `actionUsers().fixes` / `functionUsers().checks` list such checks.
   - `CoreCheck { kind:'core', type:'checksum'|'fileCount'|'fileSize', path, sudo?, ... }`
@@ -450,6 +451,9 @@ password.
  - Campaigns in both modes with a campaign list instead of a select, several tables per campaign, text columns;
  check fix actions (device screen + campaign cells); master password for expert mode; mock devices hidden
  outside developer mode; right-click copy in the terminal (Dec 2026; 43-point selftest on the production build
+ passed).
+ - Campaigns listed in the main sidebar; wrench icon for Fix; ↻ redo button on finished campaign cells (finished
+ cells no longer run on click); table head button padding (Dec 2026; 28-point selftest on the production build
  passed).
 
 ## Open items / ideas not done yet

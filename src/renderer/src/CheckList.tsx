@@ -11,7 +11,7 @@ import {
   type CheckSource,
   type Verdict
 } from '../../shared/checkTree'
-import { EditIcon } from './icons'
+import { EditIcon, FixIcon } from './icons'
 import type { Check, CheckResult, DeviceChecks, DeviceConfig } from '../../shared/types'
 
 export function overall(source: CheckSource, device: DeviceConfig, results?: DeviceChecks): Verdict {
@@ -122,8 +122,14 @@ function Row(props: {
       {message && state !== 'running' && <span className="check-msg">{message}</span>}
       {detail && state !== 'running' && <span className="step-msg muted small">{detail}</span>}
       {fix && (
-        <button className="check-fix" disabled={fix.disabled} title={fix.label} onClick={fix.run}>
-          Fix
+        <button
+          className="icon-button check-fix"
+          disabled={fix.disabled}
+          title={fix.label}
+          aria-label="Fix"
+          onClick={fix.run}
+        >
+          <FixIcon size={14} />
         </button>
       )}
       {inspect && (
