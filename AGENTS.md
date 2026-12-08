@@ -77,7 +77,9 @@ This file is the context for any AI agent or developer continuing the work. Keep
  `icon.svg`; green chip with a terminal prompt, a simplified variant ≤ 32 px). electron-builder uses
  `build/icon.ico`; dev runs set it on the window. Keep `AppIcon` in `icons.tsx` in step if the design changes.
 - `npm run dist` — builds `release/Corral-0.1.0-setup.exe` and `...-portable.exe`. If electron-builder
-  stalls after writing the setup exe, kill it and run `npx electron-builder --win`.
+  stalls after writing the setup exe, kill it and run `npx electron-builder --win`. Offline: `electronDist`
+  in `electron-builder.yml` reuses `node_modules/electron/dist`; also copy
+  `%LOCALAPPDATA%\electron-builder\Cache` from a PC that already packaged once (NSIS tools). See README.
 - `node scripts/mock-jetsons.cjs [count=5] [basePort=2201] [password=nvidia] [spread]` — fake devices (they pretend to be Jetsons running Ubuntu) on 127.0.0.1 for
   testing without hardware (see Testing). With `spread`, mock N listens on `127.0.0.N:basePort` so each has its own
   device name (use this when testing many devices). The same code runs inside the app in developer mode (Settings),

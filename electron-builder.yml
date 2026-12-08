@@ -5,6 +5,9 @@ directories:
 files:
   - out/**
   - package.json
+# Use the Electron already in node_modules (from npm install). Without this, electron-builder
+# downloads it from GitHub on every dist, which fails offline.
+electronDist: node_modules/electron/dist
 # ssh2's native addons are optional (it falls back to pure JS), so skip rebuilding them; no build tools needed.
 npmRebuild: false
 win:
