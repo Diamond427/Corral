@@ -21,6 +21,7 @@ import type {
   CampaignCells,
   CoreCheck,
   DeviceStatus,
+  FileTab,
   JsFunction,
   MockStatus,
   UsageKind,
@@ -90,10 +91,13 @@ interface OwnedSink extends ShellSink {
   owner: WebContents
 }
 
-/** Initial device tabs for a window opened by dragging a tab out. */
+/** Initial device / file tabs for a window opened by dragging a tab out or popping a file viewer. */
 type WindowSeed = {
   tabs?: string[]
   activeTab?: string | null
+  /** File viewer tabs (each is a full-window FilePreview). */
+  files?: FileTab[]
+  activeFile?: string | null
   /** False for windows opened by dragging a tab out: no home tab (only one home across the app). */
   home?: boolean
   x?: number
@@ -101,6 +105,8 @@ type WindowSeed = {
   width?: number
   height?: number
 }
+
+const fileTabId = (deviceId: string, filePath: string): string => `file:${deviceId}:${filePath}`
 
 type TabDropKind = 'stay' | 'merge' | 'detach'
 
@@ -178,6 +184,10 @@ function createWindow(seed: WindowSeed = {}): BrowserWindow {
   if (seed.tabs && seed.tabs.length > 0) {
     parts.push(`tabs=${encodeURIComponent(seed.tabs.join(','))}`)
     parts.push(`active=${encodeURIComponent(seed.activeTab ?? seed.tabs[0] ?? '')}`)
+  }
+  if (seed.files && seed.files.length > 0) {
+    parts.push(`files=${encodeURIComponent(JSON.stringify(seed.files))}`)
+    parts.push(`activeFile=${encodeURIComponent(seed.activeFile ?? seed.files[0]?.id ?? '')}`)
   }
   const hash = parts.length ? `#${parts.join('&')}` : ''
   if (process.env['ELECTRON_RENDERER_URL']) {
@@ -495,6 +505,30 @@ function registerIpc(): void {
     const y = Math.min(Math.max(work.y, point.y - 20), work.y + work.height - Math.min(height, 300))
     createWindow({ tabs: [deviceId], activeTab: deviceId, home: false, x, y, width, height }).focus()
     return 'detached'
+  })
+
+  /** Open a file viewer as a tab in a new window (no home tab). */
+  ipcMain.handle('files:popOut', (e, file: { deviceId?: string; path?: string; name?: string; size?: number }) => {
+    requireUnlocked()
+    if (!file || typeof file.deviceId !== 'string' || typeof file.path !== 'string' || typeof file.name !== 'string') {
+      throw new Error('Invalid file')
+    }
+    const source = windowOf(e)
+    const from = source?.getBounds() ?? { x: 80, y: 80, width: 1100, height: 800 }
+    const tab: FileTab = {
+      id: fileTabId(file.deviceId, file.path),
+      deviceId: file.deviceId,
+      path: file.path,
+      name: file.name,
+      size: typeof file.size === 'number' ? file.size : 0
+    }
+    const display = screen.getDisplayNearestPoint({ x: from.x, y: from.y })
+    const work = display.workArea
+    const width = from.width
+    const height = from.height
+    const x = Math.min(Math.max(work.x, from.x + 36), work.x + work.width - Math.min(width, 400))
+    const y = Math.min(Math.max(work.y, from.y + 36), work.y + work.height - Math.min(height, 300))
+    createWindow({ home: false, files: [tab], activeFile: tab.id, x, y, width, height }).focus()
   })
 
   ipcMain.handle('campaigns:run', (_e, target: CampaignCells) => {

@@ -370,12 +370,66 @@ a {
   display: flex;
 }
 .home[hidden],
-.devices[hidden] {
+.devices[hidden],
+.file-tabs[hidden] {
   display: none;
 }
-.devices {
+.devices,
+.file-tabs {
   flex: 1;
   min-height: 0;
+}
+.file-tabs {
+  display: flex;
+  flex-direction: column;
+}
+.file-page {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  position: relative;
+  background: var(--bg);
+}
+.file-page[hidden] {
+  display: none;
+}
+.file-page-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 48px;
+  padding: 8px 16px 8px 20px;
+  border-bottom: 1px solid var(--border);
+}
+.file-page-head h3 {
+  margin: 0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.file-page-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  padding: 12px 16px 0;
+}
+.file-page-foot {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 16px 14px;
+  border-top: 1px solid var(--border);
+}
+.device-tab.file-tab > svg {
+  flex-shrink: 0;
+  color: var(--muted);
+}
+.device-tab.file-tab.active > svg {
+  color: var(--text);
 }
 .sidebar {
   flex-shrink: 0;
@@ -1931,9 +1985,16 @@ pre.output {
 .preview-dialog .modal-body {
   padding-top: 12px;
 }
-.preview-dialog .empty {
+.preview-dialog .empty,
+.file-page-body .empty {
   flex: 1;
   height: auto;
+}
+.file-page-body .preview-image,
+.file-page-body .code-editor-box,
+.file-page-body .code-fallback {
+  flex: 1;
+  min-height: 0;
 }
 .preview-unknown {
   gap: 14px;

@@ -1,7 +1,8 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { formatBytes } from '../../shared/checkTree'
 import { api, errorText } from './api'
 import CodeEditor from './CodeEditor'
+import { PopOutIcon } from './icons'
 import Modal from './Modal'
 
 export type PreviewKind = 'text' | 'image'
@@ -174,14 +175,32 @@ interface Props {
   path: string
   name: string
   size: number
+  /** `page`: full-window tab (no dialog chrome / pop-out). */
+  mode?: 'dialog' | 'page'
+  /** When mode is page and this tab is hidden, skip Ctrl+S. */
+  active?: boolean
   onClose(): void
   onDownload(): void
   /** After the file was saved (sizes in the list are out of date). */
   onSaved?(): void
+  /** Page mode: parent asks before closing a dirty tab. */
+  onDirtyChange?(dirty: boolean): void
 }
 
 /** Shows (and edits) a text file or shows an image from the device; for unknown types asks which viewer to use. */
-export default function FilePreview({ deviceId, path, name, size: listedSize, onClose, onDownload, onSaved }: Props): React.JSX.Element {
+export default function FilePreview({
+  deviceId,
+  path,
+  name,
+  size: listedSize,
+  mode = 'dialog',
+  active = true,
+  onClose,
+  onDownload,
+  onSaved,
+  onDirtyChange
+}: Props): React.JSX.Element {
+  const page = mode === 'page'
   const ext = extension(name)
   const [kind, setKind] = useState<PreviewKind | null>(() => previewKind(name))
   const [remember, setRemember] = useState(false)
@@ -192,6 +211,7 @@ export default function FilePreview({ deviceId, path, name, size: listedSize, on
   const [draft, setDraft] = useState('')
   const [saving, setSaving] = useState(false)
   const [saveError, setSaveError] = useState('')
+  const [popping, setPopping] = useState(false)
 
   useEffect(() => {
     if (!kind) return
@@ -236,6 +256,11 @@ export default function FilePreview({ deviceId, path, name, size: listedSize, on
   const editable = !!text && !text.readOnly
   const dirty = editable && draft !== text.text
 
+  useEffect(() => {
+    onDirtyChange?.(dirty)
+    return () => onDirtyChange?.(false)
+  }, [dirty, onDirtyChange])
+
   const view = (next: PreviewKind): void => {
     if (!confirmPreviewSize(name, size, next)) return
     if (remember && ext) rememberViewer(ext, next)
@@ -264,8 +289,34 @@ export default function FilePreview({ deviceId, path, name, size: listedSize, on
     setSaving(false)
   }
 
+  const saveRef = useRef(save)
+  saveRef.current = save
+  useEffect(() => {
+    if (!page || !active) return
+    const onKey = (e: KeyboardEvent): void => {
+      if (!(e.ctrlKey || e.metaKey) || e.altKey || (e.code !== 'KeyS' && e.key.toLowerCase() !== 's')) return
+      e.preventDefault()
+      if (!e.repeat) void saveRef.current()
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [page, active])
+
   const close = (): void => {
     if (!dirty || confirm(`Discard your changes to ${name}?`)) onClose()
+  }
+
+  const popOut = async (): Promise<void> => {
+    if (popping) return
+    if (dirty && !confirm(`Discard your changes to ${name} and open in a new window?`)) return
+    setPopping(true)
+    try {
+      await api.popOutFile({ deviceId, path, name, size })
+      onClose()
+    } catch (err) {
+      alert(errorText(err))
+      setPopping(false)
+    }
   }
 
   const info =
@@ -275,40 +326,9 @@ export default function FilePreview({ deviceId, path, name, size: listedSize, on
         ? `First ${formatBytes(PREVIEW_LIMITS.text.max)} of ${formatBytes(size)}`
         : formatBytes(size)
 
-  return (
-    <Modal
-      title={dirty ? `${name} •` : name}
-      className="preview-dialog code-dialog"
-      onClose={close}
-      onSave={() => void save()}
-      progress={progress}
-      head={<span className="muted small">{info}</span>}
-      foot={
-        <>
-          {saveError ? (
-            <span className="msg-error small dialog-error">{saveError}</span>
-          ) : (
-            <span className="preview-path mono muted small" title={path}>
-              {path}
-            </span>
-          )}
-          <div className="spacer" />
-          <button onClick={onDownload}>Download…</button>
-          {editable ? (
-            <>
-              <button onClick={close}>Close</button>
-              <button className="primary" disabled={!dirty || saving} title="Save to the device (Ctrl+S)" onClick={() => void save()}>
-                {saving ? 'Saving…' : 'Save'}
-              </button>
-            </>
-          ) : (
-            <button className="primary" onClick={close}>
-              Close
-            </button>
-          )}
-        </>
-      }
-    >
+  const title = dirty ? `${name} •` : name
+  const body = (
+    <>
       {state.kind === 'unknown' && (
         <div className="empty preview-unknown">
           <p>
@@ -368,6 +388,79 @@ export default function FilePreview({ deviceId, path, name, size: listedSize, on
           />
         </div>
       )}
+    </>
+  )
+
+  const foot = (
+    <>
+      {saveError ? (
+        <span className="msg-error small dialog-error">{saveError}</span>
+      ) : (
+        <span className="preview-path mono muted small" title={path}>
+          {path}
+        </span>
+      )}
+      <div className="spacer" />
+      <button onClick={onDownload}>Download…</button>
+      {page ? (
+        editable && (
+          <button className="primary" disabled={!dirty || saving} title="Save to the device (Ctrl+S)" onClick={() => void save()}>
+            {saving ? 'Saving…' : 'Save'}
+          </button>
+        )
+      ) : editable ? (
+        <>
+          <button onClick={close}>Close</button>
+          <button className="primary" disabled={!dirty || saving} title="Save to the device (Ctrl+S)" onClick={() => void save()}>
+            {saving ? 'Saving…' : 'Save'}
+          </button>
+        </>
+      ) : (
+        <button className="primary" onClick={close}>
+          Close
+        </button>
+      )}
+    </>
+  )
+
+  const head = (
+    <>
+      <span className="muted small">{info}</span>
+      {!page && (
+        <button
+          className="icon-button"
+          title="Open as tab in a new window"
+          aria-label="Open as tab in a new window"
+          disabled={popping}
+          onClick={() => void popOut()}
+        >
+          <PopOutIcon size={14} />
+        </button>
+      )}
+    </>
+  )
+
+  if (page) {
+    return (
+      <div className="file-page" hidden={!active}>
+        {progress != null && (
+          <div className="modal-progress" role="progressbar" aria-valuenow={Math.round(progress * 100)}>
+            <div style={{ width: `${Math.max(0, Math.min(1, progress)) * 100}%` }} />
+          </div>
+        )}
+        <div className="file-page-head">
+          <h3 title={path}>{title}</h3>
+          <div className="modal-head-tools">{head}</div>
+        </div>
+        <div className="file-page-body">{body}</div>
+        <div className="file-page-foot">{foot}</div>
+      </div>
+    )
+  }
+
+  return (
+    <Modal title={title} className="preview-dialog code-dialog" onClose={close} onSave={() => void save()} progress={progress} head={head} foot={foot}>
+      {body}
     </Modal>
   )
 }

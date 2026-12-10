@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import type { ConnState } from '../../shared/types'
 import { api } from './api'
-import { AppIcon, CloseIcon } from './icons'
+import { AppIcon, CloseIcon, FileIcon } from './icons'
 
 export interface TitleTab {
   id: string
@@ -9,6 +9,8 @@ export interface TitleTab {
   program?: string
   host: string
   state: ConnState
+  /** File tabs are popped-out viewers; they don't drag between windows. */
+  kind?: 'device' | 'file'
 }
 
 type DropHint = 'stay' | 'merge' | 'detach'
@@ -103,64 +105,88 @@ export default function TitleBar({
             <span className="home-tab-label">Corral</span>
           </div>
         )}
-        {tabs?.map((t) => (
-          <div
-            key={t.id}
-            role="tab"
-            aria-selected={t.id === activeTab}
-            className={`device-tab ${t.id === activeTab ? 'active' : ''} ${draggingId === t.id ? 'dragging' : ''}`}
-            title={`${t.name} · ${t.program ?? 'No program'} · ${t.host}\nDrag out to a new window, or onto another Corral window`}
-            onMouseDown={(e) => e.button === 1 && e.preventDefault()}
-            onMouseUp={(e) => e.button === 1 && onClose?.(t.id)}
-            onPointerDown={(e) => {
-              if (e.button !== 0) return
-              e.currentTarget.setPointerCapture(e.pointerId)
-              drag.current = { id: t.id, x: e.clientX, y: e.clientY, moved: false }
-            }}
-            onPointerMove={(e) => {
-              const d = drag.current
-              if (!d || d.id !== t.id) return
-              if (!d.moved && (Math.abs(e.clientX - d.x) > DRAG_PX || Math.abs(e.clientY - d.y) > DRAG_PX)) {
-                d.moved = true
-                setDraggingId(t.id)
+        {tabs?.map((t) => {
+          const file = t.kind === 'file'
+          return (
+            <div
+              key={t.id}
+              role="tab"
+              aria-selected={t.id === activeTab}
+              className={`device-tab ${file ? 'file-tab' : ''} ${t.id === activeTab ? 'active' : ''} ${draggingId === t.id ? 'dragging' : ''}`}
+              title={
+                file
+                  ? `${t.name}\n${t.host}${t.program ? `\n${t.program}` : ''}`
+                  : `${t.name} · ${t.program ?? 'No program'} · ${t.host}\nDrag out to a new window, or onto another Corral window`
               }
-              if (d.moved) {
-                setGhost({ x: e.clientX, y: e.clientY })
-                const now = Date.now()
-                if (now - previewAt.current > 40) {
-                  previewAt.current = now
-                  void api.previewDeviceTabDrop().then(setHint)
-                }
+              onMouseDown={(e) => e.button === 1 && e.preventDefault()}
+              onMouseUp={(e) => e.button === 1 && onClose?.(t.id)}
+              onClick={file ? () => onSelect?.(t.id) : undefined}
+              onPointerDown={
+                file
+                  ? undefined
+                  : (e) => {
+                      if (e.button !== 0) return
+                      e.currentTarget.setPointerCapture(e.pointerId)
+                      drag.current = { id: t.id, x: e.clientX, y: e.clientY, moved: false }
+                    }
               }
-            }}
-            onPointerUp={(e) => {
-              if (e.button !== 0) return
-              const d = drag.current
-              if (!d || d.id !== t.id) return
-              void endDrag(t.id, d.moved)
-            }}
-            onPointerCancel={clearDrag}
-            onLostPointerCapture={() => {
-              if (drag.current?.id === t.id) clearDrag()
-            }}
-          >
-            <span className={`dot ${t.state}`} />
-            <span className="device-tab-name">{t.name}</span>
-            {t.program && <span className="device-tab-program">{t.program}</span>}
-            <button
-              className="device-tab-close"
-              title="Close tab"
-              aria-label={`Close ${t.name}`}
-              onPointerDown={(e) => e.stopPropagation()}
-              onClick={(e) => {
-                e.stopPropagation()
-                onClose?.(t.id)
-              }}
+              onPointerMove={
+                file
+                  ? undefined
+                  : (e) => {
+                      const d = drag.current
+                      if (!d || d.id !== t.id) return
+                      if (!d.moved && (Math.abs(e.clientX - d.x) > DRAG_PX || Math.abs(e.clientY - d.y) > DRAG_PX)) {
+                        d.moved = true
+                        setDraggingId(t.id)
+                      }
+                      if (d.moved) {
+                        setGhost({ x: e.clientX, y: e.clientY })
+                        const now = Date.now()
+                        if (now - previewAt.current > 40) {
+                          previewAt.current = now
+                          void api.previewDeviceTabDrop().then(setHint)
+                        }
+                      }
+                    }
+              }
+              onPointerUp={
+                file
+                  ? undefined
+                  : (e) => {
+                      if (e.button !== 0) return
+                      const d = drag.current
+                      if (!d || d.id !== t.id) return
+                      void endDrag(t.id, d.moved)
+                    }
+              }
+              onPointerCancel={file ? undefined : clearDrag}
+              onLostPointerCapture={
+                file
+                  ? undefined
+                  : () => {
+                      if (drag.current?.id === t.id) clearDrag()
+                    }
+              }
             >
-              <CloseIcon />
-            </button>
-          </div>
-        ))}
+              {file ? <FileIcon size={14} /> : <span className={`dot ${t.state}`} />}
+              <span className="device-tab-name">{t.name}</span>
+              {t.program && <span className="device-tab-program">{t.program}</span>}
+              <button
+                className="device-tab-close"
+                title="Close tab"
+                aria-label={`Close ${t.name}`}
+                onPointerDown={(e) => e.stopPropagation()}
+                onClick={(e) => {
+                  e.stopPropagation()
+                  onClose?.(t.id)
+                }}
+              >
+                <CloseIcon />
+              </button>
+            </div>
+          )
+        })}
       </div>
       <div className="titlebar-drag" />
       {online !== undefined && offline !== undefined && (

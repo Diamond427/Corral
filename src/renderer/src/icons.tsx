@@ -214,3 +214,12 @@ export const CloseIcon = (): React.JSX.Element => (
     <path d="M1.5 1.5l7 7M8.5 1.5l-7 7" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
   </svg>
 )
+
+/** Open the current dialog as a tab in a new window. */
+export const PopOutIcon = (p: IconProps): React.JSX.Element => (
+  <Stroke {...p}>
+    <path d="M9 5H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4" />
+    <path d="M14 3h7v7" />
+    <path d="M21 3l-9 9" />
+  </Stroke>
+)

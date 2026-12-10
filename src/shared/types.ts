@@ -395,6 +395,15 @@ export interface RemoteFileHead {
   truncated: boolean
 }
 
+/** A file opened as its own window tab (popped out of the file viewer dialog). */
+export interface FileTab {
+  id: string
+  deviceId: string
+  path: string
+  name: string
+  size: number
+}
+
 /** Fake devices served by the app itself (developer mode), on 127.0.0.N. */
 export interface MockStatus {
   running: boolean
@@ -457,6 +466,8 @@ export interface AppApi {
   onAcceptDeviceTab(cb: (deviceId: string) => void): () => void
   /** True while another window is dragging a tab over this one (merge target). */
   onTabHighlight(cb: (on: boolean) => void): () => void
+  /** Opens the file as a tab in a new window (no home tab). */
+  popOutFile(file: Omit<FileTab, 'id'>): Promise<void>
   getStatuses(): Promise<DeviceStatus[]>
   onStatus(cb: (status: DeviceStatus) => void): () => void
   exec(deviceId: string, command: string, sudo?: boolean): Promise<ExecResult>

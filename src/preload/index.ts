@@ -47,6 +47,7 @@ const api: AppApi = {
   endDeviceTabDrag: () => ipcRenderer.invoke('tabs:dragEnd'),
   onAcceptDeviceTab: (cb) => subscribe<[string]>('tabs:accept', cb),
   onTabHighlight: (cb) => subscribe<[boolean]>('tabs:highlight', cb),
+  popOutFile: (file) => ipcRenderer.invoke('files:popOut', file),
   getStatuses: () => ipcRenderer.invoke('status:all'),
   onStatus: (cb) => subscribe<[DeviceStatus]>('status:update', cb),
   exec: (id, command, sudo) => ipcRenderer.invoke('device:exec', id, command, sudo),

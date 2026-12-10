@@ -56,12 +56,14 @@ This file is the context for any AI agent or developer continuing the work. Keep
  - Device tabs are the first level of the window (Termius-style): the title bar holds a pinned **home tab** (app
  icon + "Corral"), then one tab per open device (status dot, name, program, ×; middle-click closes),
  then the online / not-online counts. Tabs prefer a fixed width (~180 px) and shrink together when the bar is
- full (program name and inactive close buttons hide first; names end in "…"). Drag a tab out of the window to
- open it in a new window, or onto another Corral window to merge it there (shell reconnects in the new place).
- Only the first window has the home tab; windows opened by dragging a tab out are device-only (closing their
- last tab closes the window). While dragging, a floating chip follows the cursor ("new window" / "merge" /
- "cancel") and the merge target's title bar is highlighted. Clicking a card opens its tab; Ctrl+Tab /
- Ctrl+Shift+Tab cycle through home and the devices. Several terminals stay open at once.
+ full (program name and inactive close buttons hide first; names end in "…"). Drag a device tab out of the
+ window to open it in a new window, or onto another Corral window to merge it there (shell reconnects in the
+ new place). Only the first window has the home tab; windows opened by dragging a tab out or popping a file
+ viewer are without home (closing their last tab closes the window). The file viewer dialog's pop-out button
+ opens that file as a file tab in a new window (file icon; not dragged between windows). While dragging a
+ device tab, a floating chip follows the cursor ("new window" / "merge" / "cancel") and the merge target's
+ title bar is highlighted. Clicking a card opens its tab; Ctrl+Tab / Ctrl+Shift+Tab cycle through home,
+ devices and file tabs. Several terminals stay open at once.
  - The menu lives in a left **sidebar shown only on the home tab**: Dashboard, then Programs, Checks, Actions
  (expert mode only) and Campaigns (with each campaign as an indented child) at the top; Settings and Lock at the bottom. Device tabs get the full window width. The home tab
  remembers its page (a hidden one falls back to Dashboard).
@@ -234,7 +236,9 @@ in `src/main/index.ts`.
  stay down until the download is done; the status line says so); those folders are removed after an hour (at
  the next drag) and on quit. Delete (menu or Delete key) removes files/folders on the device after confirm
  (folders recursively).
-- `FilePreview.tsx` — file viewer dialog (`files:read` → `readHead`): text/code in Monaco (language by
+- `FilePreview.tsx` — file viewer dialog (`files:read` → `readHead`); a pop-out button (top right, next to
+  full screen) opens the file as a tab in a new window (no home tab; closing the last tab closes the window;
+  `files:popOut`). Text/code in Monaco (language by
  extension, `LANGUAGE_EXTENSIONS`: yaml, xml incl. ROS `.launch`/`.urdf`/`.xacro`, cpp incl. `.cu`, ini incl.
  systemd units, shell, powershell, go, rust, …; CSS/HTML language ids are avoided because their workers aren't
  bundled; JSON has its own worker), images as a blob URL (CSP `img-src blob:`) with W × H. An unknown type opens
@@ -486,6 +490,7 @@ password.
    (copy / find); follow-terminal-directory toggle on the file browser (Dec 2026).
  - Terminal find highlights all matches with a count; word color rules + Ctrl+scroll font zoom; file browser
    delete (Dec 2026).
+ - File viewer pop-out: open as a tab in a new window (Dec 2026).
 
 ## Open items / ideas not done yet
 
