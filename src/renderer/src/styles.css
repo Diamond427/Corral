@@ -1639,6 +1639,13 @@ pre.output {
   min-height: 0;
   margin: 10px 6px 6px 12px;
 }
+/* Hide xterm's overview-ruler edge (shows as a thin light line on the right). */
+.terminal .xterm-decoration-overview-ruler,
+.terminal .xterm-overview-ruler {
+  display: none !important;
+  width: 0 !important;
+  border: none !important;
+}
 .terminal-overlay {
   position: absolute;
   inset: 0;
@@ -1988,12 +1995,18 @@ pre.output {
 }
 .files-status {
   display: flex;
-  align-items: center;
-  gap: 6px;
+  flex-direction: column;
+  gap: 4px;
   padding: 6px 10px;
   border-top: 1px solid var(--border);
 }
-.files-status > span {
+.files-status-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.files-status-row > span {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -2002,6 +2015,18 @@ pre.output {
 .files-status button.link {
   flex-shrink: 0;
   padding: 0 2px;
+}
+.files-transfer-bar {
+  height: 3px;
+  border-radius: 2px;
+  background: var(--panel-2);
+  overflow: hidden;
+}
+.files-transfer-bar > div {
+  height: 100%;
+  background: var(--accent);
+  border-radius: 2px;
+  transition: width 80ms linear;
 }
 
 .side section {

@@ -13,13 +13,13 @@ const PORT_TIMEOUT_MS = 2000
 const IDLE_CLOSE_MS = 60_000
 
 /**
- * Prefer modern AEAD / CTR ciphers (usually the quickest on PCs with AES-NI and on Jetsons). Still encrypted;
- * listed first so negotiation picks them when the device supports them.
+ * Prefer modern AEAD / CTR ciphers (usually the quickest on PCs with AES-NI). Still encrypted; listed first so
+ * negotiation picks them when the device supports them. ChaCha20 is omitted: ssh2 only accepts it when its
+ * optional crypto binding is present, and listing it otherwise throws.
  */
 const FAST_SSH_CIPHERS: NonNullable<Algorithms['cipher']> = [
   'aes128-gcm@openssh.com',
   'aes256-gcm@openssh.com',
-  'chacha20-poly1305@openssh.com',
   'aes128-ctr',
   'aes192-ctr',
   'aes256-ctr'

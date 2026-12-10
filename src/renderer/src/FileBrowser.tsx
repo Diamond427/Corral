@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { formatBytes } from '../../shared/checkTree'
-import type { RemoteEntry, RemoteListing } from '../../shared/types'
+import type { RemoteEntry, RemoteListing, TransferProgress } from '../../shared/types'
 import { api, errorText } from './api'
 import FilePreview, { confirmPreviewSize, previewKind } from './FilePreview'
 import {
@@ -26,8 +26,22 @@ interface Props {
   onCd(path: string): void
 }
 
-type Status = { kind: 'busy' | 'ok' | 'error'; text: string; openDir?: string }
+type Status = {
+  kind: 'busy' | 'ok' | 'error'
+  text: string
+  openDir?: string
+  /** Live file/byte progress while uploading or downloading. */
+  progress?: TransferProgress
+}
 type Menu = { x: number; y: number; onItem: boolean }
+
+const transferLabel = (verb: string, p: TransferProgress): string => {
+  const files =
+    p.filesTotal > 0 ? `${p.filesDone} of ${p.filesTotal} file${p.filesTotal === 1 ? '' : 's'}` : 'files…'
+  const bytes =
+    p.bytesTotal > 0 ? ` · ${formatBytes(p.bytesDone)} / ${formatBytes(p.bytesTotal)}` : ''
+  return `${verb} ${files}${bytes}`
+}
 
 const HIDDEN_KEY = 'jm.showHiddenFiles'
 const FOLLOW_KEY = 'jm.followTerminalDir'
@@ -150,7 +164,9 @@ export default function FileBrowser({ deviceId, online, hidden, terminalCwd, onC
     const label = list.length === 1 ? list[0].name : `${list.length} items`
     setStatus({ kind: 'busy', text: `Downloading ${label}…` })
     try {
-      const t = await api.downloadFiles(deviceId, paths(list))
+      const t = await api.downloadFiles(deviceId, paths(list), (p) => {
+        setStatus({ kind: 'busy', text: transferLabel('Downloading', p), progress: p })
+      })
       setStatus(t ? { kind: 'ok', text: `Saved ${label} (${formatBytes(t.bytes)}) to ${t.dir}`, openDir: t.dir } : null)
     } catch (err) {
       setStatus({ kind: 'error', text: `Download failed: ${errorText(err)}` })
@@ -179,7 +195,9 @@ export default function FileBrowser({ deviceId, online, hidden, terminalCwd, onC
     const dir = listing.path
     setStatus({ kind: 'busy', text: local ? `Uploading ${local.length} item(s)…` : 'Choose files to upload…' })
     try {
-      const t = await api.uploadFiles(deviceId, dir, local)
+      const t = await api.uploadFiles(deviceId, dir, local, (p) => {
+        setStatus({ kind: 'busy', text: transferLabel('Uploading', p), progress: p })
+      })
       if (!t) return setStatus(null)
       setStatus({ kind: 'ok', text: `Uploaded ${t.files} file(s), ${formatBytes(t.bytes)}, to ${dir}` })
       if (listing.path === dir) void load(dir, selected[0] ?? null)
@@ -371,7 +389,13 @@ export default function FileBrowser({ deviceId, online, hidden, terminalCwd, onC
     setStatus({ kind: 'busy', text: `Preparing ${label}… keep the mouse button down, then drop into a folder.` })
     draggingOut = true
     api
-      .dragFiles(deviceId, paths(list))
+      .dragFiles(deviceId, paths(list), (p) => {
+        setStatus({
+          kind: 'busy',
+          text: `${transferLabel('Preparing', p)} · keep the mouse button down`,
+          progress: p
+        })
+      })
       .then(() => setStatus(null))
       .catch((err) => setStatus({ kind: 'error', text: `Drag failed: ${errorText(err)}` }))
       .finally(() => (draggingOut = false))
@@ -565,17 +589,45 @@ export default function FileBrowser({ deviceId, online, hidden, terminalCwd, onC
         </div>
       )}
       {status && (
-        <div className={`files-status small ${status.kind === 'error' ? 'msg-error' : status.kind === 'ok' ? 'msg-ok' : 'muted'}`}>
-          <span title={status.text}>{status.text}</span>
-          {status.openDir && (
-            <button className="link" onClick={() => void api.openLocalPath(status.openDir!)}>
-              Open folder
-            </button>
-          )}
-          {!busy && (
-            <button className="link" title="Dismiss" onClick={() => setStatus(null)}>
-              ×
-            </button>
+        <div
+          className={`files-status small ${status.kind === 'error' ? 'msg-error' : status.kind === 'ok' ? 'msg-ok' : 'muted'} ${status.progress ? 'with-progress' : ''}`}
+        >
+          <div className="files-status-row">
+            <span title={status.text}>{status.text}</span>
+            {status.openDir && (
+              <button className="link" onClick={() => void api.openLocalPath(status.openDir!)}>
+                Open folder
+              </button>
+            )}
+            {!busy && (
+              <button className="link" title="Dismiss" onClick={() => setStatus(null)}>
+                ×
+              </button>
+            )}
+          </div>
+          {status.progress && status.progress.filesTotal > 0 && (
+            <div
+              className="files-transfer-bar"
+              role="progressbar"
+              aria-valuemin={0}
+              aria-valuemax={status.progress.filesTotal}
+              aria-valuenow={status.progress.filesDone}
+              aria-label={`${status.progress.filesDone} of ${status.progress.filesTotal} files`}
+            >
+              <div
+                style={{
+                  width: `${Math.max(
+                    2,
+                    Math.min(
+                      100,
+                      status.progress.bytesTotal > 0
+                        ? (status.progress.bytesDone / status.progress.bytesTotal) * 100
+                        : (status.progress.filesDone / status.progress.filesTotal) * 100
+                    )
+                  )}%`
+                }}
+              />
+            </div>
           )}
         </div>
       )}

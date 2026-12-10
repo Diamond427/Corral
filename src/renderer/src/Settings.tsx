@@ -134,8 +134,8 @@ export default function Settings({ config, onSave }: Props): React.JSX.Element {
               />
               <Hint>
                 <span className="muted small">
-                  prefer AES-GCM / ChaCha20 for shells and file transfers (still encrypted; can be a bit quicker). Saving
-                  reconnects open SSH sessions
+                  prefer AES-GCM (then AES-CTR) for shells and file transfers (still encrypted; can be a bit quicker).
+                  Saving reconnects open SSH sessions
                 </span>
               </Hint>
             </label>

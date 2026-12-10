@@ -188,15 +188,38 @@ function createWindow(seed: WindowSeed = {}): BrowserWindow {
   return win
 }
 
-async function downloadAll(id: string, remotePaths: string[], dir: string): Promise<{ files: number; bytes: number }> {
+type TransferProg = (bytesDone: number, bytesTotal: number, filesDone?: number, filesTotal?: number) => void
+
+async function downloadAll(
+  id: string,
+  remotePaths: string[],
+  dir: string,
+  onProgress?: TransferProg
+): Promise<{ files: number; bytes: number }> {
   let files = 0
   let bytes = 0
   for (const p of remotePaths) {
-    const t = await manager.withSftp(id, (sftp) => download(sftp, sftpPath(p), dir, () => {}))
+    const t = await manager.withSftp(id, (sftp) =>
+      download(sftp, sftpPath(p), dir, (bd, bt, fd = 0, ft = 0) => {
+        onProgress?.(bytes + bd, bytes + bt, files + fd, files + ft)
+      })
+    )
     files += t.files
     bytes += t.bytes
   }
+  onProgress?.(bytes, bytes, files, files)
   return { files, bytes }
+}
+
+function transferProgressSender(sender: WebContents, token: number | undefined): TransferProg | undefined {
+  if (token === undefined) return undefined
+  let last = 0
+  return (bytesDone, bytesTotal, filesDone = 0, filesTotal = 0): void => {
+    const now = Date.now()
+    if (sender.isDestroyed() || (now - last < 50 && bytesDone < bytesTotal && filesDone < filesTotal)) return
+    last = now
+    sender.send('files:transferProgress', token, { bytesDone, bytesTotal, filesDone, filesTotal })
+  }
 }
 
 /** Dragged files are copied here first; Explorer copies them from here after the drop, so they are removed later. */
@@ -298,21 +321,21 @@ function registerIpc(): void {
     requireUnlocked()
     return manager.withSftp(id, (sftp) => listDir(sftp, dir))
   })
-  ipcMain.handle('files:download', async (_e, id: string, remotePaths: string[]) => {
+  ipcMain.handle('files:download', async (e, id: string, remotePaths: string[], token?: number) => {
     requireUnlocked()
-    const res = await openDialog(_e, {
+    const res = await openDialog(e, {
       title: remotePaths.length === 1 ? `Save ${path.posix.basename(remotePaths[0])} into folder` : `Save ${remotePaths.length} items into folder`,
       properties: ['openDirectory', 'createDirectory']
     })
     if (res.canceled || !res.filePaths[0]) return null
     const dir = res.filePaths[0]
-    const t = await downloadAll(id, remotePaths, dir)
+    const t = await downloadAll(id, remotePaths, dir, transferProgressSender(e.sender, token))
     return { dir, ...t }
   })
-  ipcMain.handle('files:drag', async (e, id: string, remotePaths: string[]) => {
+  ipcMain.handle('files:drag', async (e, id: string, remotePaths: string[], token?: number) => {
     requireUnlocked()
     const dir = path.join(dragRoot(), randomUUID())
-    await downloadAll(id, remotePaths, dir)
+    await downloadAll(id, remotePaths, dir, transferProgressSender(e.sender, token))
     const files = remotePaths.map((p) => path.join(dir, path.posix.basename(p)))
     const icon = await app.getFileIcon(files[0]).catch(() => null)
     e.sender.startDrag({ file: files[0], files, icon: icon && !icon.isEmpty() ? icon : fallbackDragIcon() })
@@ -344,7 +367,7 @@ function registerIpc(): void {
     requireUnlocked()
     return manager.withSftp(id, (sftp) => writeRemote(sftp, p, data, expectMtime))
   })
-  ipcMain.handle('files:upload', async (e, id: string, remoteDir: string, localPaths?: string[]) => {
+  ipcMain.handle('files:upload', async (e, id: string, remoteDir: string, localPaths?: string[], token?: number) => {
     requireUnlocked()
     let paths = localPaths
     if (!paths) {
@@ -355,13 +378,19 @@ function registerIpc(): void {
       if (res.canceled) return null
       paths = res.filePaths
     }
+    const onProgress = transferProgressSender(e.sender, token)
     let files = 0
     let bytes = 0
     for (const p of paths) {
-      const t = await manager.withSftp(id, (sftp) => upload(sftp, p, sftpPath(remoteDir), () => {}))
+      const t = await manager.withSftp(id, (sftp) =>
+        upload(sftp, p, sftpPath(remoteDir), (bd, bt, fd = 0, ft = 0) => {
+          onProgress?.(bytes + bd, bytes + bt, files + fd, files + ft)
+        })
+      )
       files += t.files
       bytes += t.bytes
     }
+    onProgress?.(bytes, bytes, files, files)
     return { files, bytes }
   })
 

@@ -215,7 +215,8 @@ in `src/main/index.ts`.
  referenced check opens itself) and each action row gets a pencil button shown on hover; both open `InspectDialog`,
  which shows the exported `CheckDialog` / `ActionDialog` / `CustomActionDialog` and saves through App's `save`.
 - `FileBrowser.tsx` — SFTP browser (IPC `files:list` → `listDir` in `transfer.ts`: realpath, folders first,
-  links show their target's kind). Up / Home / Refresh / Upload / Download (the selected items) buttons, editable path,
+  links show their target's kind). Up / Home / Refresh / Upload / Download (the selected items) buttons; uploads/
+  downloads show “N of M files” plus a thin progress bar, editable path,
   **follow terminal directory** toggle (`jm.followTerminalDir`; when on, the list tracks the shell cwd from OSC 7 —
   browsing manually turns it off), show-hidden toggle (`jm.showHiddenFiles`; eye / crossed eye icon). Multi-select
   like Explorer: Ctrl+click toggles, Shift+click selects a range, Ctrl+A, arrows (Shift extends), Escape clears;
@@ -303,7 +304,7 @@ in `src/main/index.ts`.
   Try it.
 - `Settings.tsx` — default username/password, poll interval, **mode** (normal / expert, `AppConfig.expertMode`;
   a new install starts in normal mode, a config.json saved before the setting existed loads as expert), verbose
-  mode, **fast SSH ciphers** (`AppConfig.fastSshCiphers`, default on: prefer AES-GCM / ChaCha20 for shells and
+  mode, **fast SSH ciphers** (`AppConfig.fastSshCiphers`, default on: prefer AES-GCM then AES-CTR for shells and
   transfers; still encrypted), **developer mode**, custom buttons.
   With developer mode saved on, a **Mock devices** section starts/stops mock devices inside the app (IPC
   `mocks:*`, `startMocks` imported from `scripts/mock-jetsons.cjs`, always spread on 127.0.0.N, 1–30), adds the

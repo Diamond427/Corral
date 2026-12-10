@@ -111,17 +111,21 @@ export default function Terminal({ deviceId, online, active, onCwd, ref }: Props
   useEffect(() => {
     highlighter.current.setRules(loadTermHighlights())
     const term = new XTerm({
+      // Needed for SearchAddon match decorations (highlight all).
+      allowProposedApi: true,
       fontFamily: '"Cascadia Mono", Consolas, "Courier New", monospace',
       fontSize: loadTermFontSize(),
       cursorBlink: true,
       scrollback: 10000,
       lineHeight: 1.15,
-      overviewRuler: { width: 14 },
+      // Keep a ruler slot for find marks but hide the border line (width 0 = no strip).
+      overviewRuler: { width: 0 },
       theme: {
         background: '#0a0c0f',
         foreground: '#d8dce2',
         cursor: '#76b900',
         cursorAccent: '#0a0c0f',
+        overviewRulerBorder: '#0a0c0f',
         selectionBackground: '#2b3a52',
         black: '#1c2027',
         red: '#f2736b',
@@ -478,8 +482,8 @@ export default function Terminal({ deviceId, online, active, onCwd, ref }: Props
           </div>
           <label>Highlight words</label>
           <p className="muted small" style={{ marginTop: 0 }}>
-            New output matching these words is colored (e.g. <code>success</code> in green). Already-shown text is not
-            recolored.
+            New output matching these words is colored (e.g. <code>success</code> in green). Applies to whole words in
+            each chunk of output — typing is not delayed. Already-shown text is not recolored.
           </p>
           <div className="term-highlight-list">
             {highlightDraft.map((row, i) => (

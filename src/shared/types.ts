@@ -361,6 +361,14 @@ export interface AppConfig {
   buttons: CustomButton[]
 }
 
+/** Live progress for a file-browser upload or download. */
+export interface TransferProgress {
+  bytesDone: number
+  bytesTotal: number
+  filesDone: number
+  filesTotal: number
+}
+
 /** One item of a device folder, for the file browser. `link`: a symbolic link; `kind` is what it points to. */
 export interface RemoteEntry {
   name: string
@@ -464,9 +472,13 @@ export interface AppApi {
   /** Lists a device folder over SFTP (`~` and `~/x` = login home). */
   listFiles(deviceId: string, dir: string): Promise<RemoteListing>
   /** Asks for a folder on this PC and copies the device files or folders into it; null if cancelled. */
-  downloadFiles(deviceId: string, remotePaths: string[]): Promise<{ dir: string; files: number; bytes: number } | null>
+  downloadFiles(
+    deviceId: string,
+    remotePaths: string[],
+    onProgress?: (p: TransferProgress) => void
+  ): Promise<{ dir: string; files: number; bytes: number } | null>
   /** Copies device files or folders to a temporary folder and starts dragging them (drop into Explorer). */
-  dragFiles(deviceId: string, remotePaths: string[]): Promise<void>
+  dragFiles(deviceId: string, remotePaths: string[], onProgress?: (p: TransferProgress) => void): Promise<void>
   renameFile(deviceId: string, from: string, to: string): Promise<void>
   /** Deletes device files or folders (folders recursively). */
   removeFiles(deviceId: string, remotePaths: string[]): Promise<void>
@@ -483,7 +495,12 @@ export interface AppApi {
    */
   writeRemoteFile(deviceId: string, path: string, data: Uint8Array, expectMtime?: number): Promise<{ size: number; mtime: number }>
   /** Copies files or folders from this PC into a device folder; asks for files when `localPaths` is omitted. */
-  uploadFiles(deviceId: string, remoteDir: string, localPaths?: string[]): Promise<{ files: number; bytes: number } | null>
+  uploadFiles(
+    deviceId: string,
+    remoteDir: string,
+    localPaths?: string[],
+    onProgress?: (p: TransferProgress) => void
+  ): Promise<{ files: number; bytes: number } | null>
   /** The path on this PC of a file dropped into the window. */
   pathForFile(file: File): string
   /** Opens a folder of this PC in Explorer. */

@@ -1,5 +1,14 @@
 import { contextBridge, ipcRenderer, webUtils, type IpcRendererEvent } from 'electron'
-import type { ActionRun, AppConfig, Campaign, DeviceChecks, DeviceStatus, AppApi, UsageKind } from '../shared/types'
+import type {
+  ActionRun,
+  AppConfig,
+  Campaign,
+  DeviceChecks,
+  DeviceStatus,
+  AppApi,
+  TransferProgress,
+  UsageKind
+} from '../shared/types'
 
 function subscribe<A extends unknown[]>(channel: string, cb: (...args: A) => void): () => void {
   const listener = (_e: IpcRendererEvent, ...args: unknown[]): void => cb(...(args as A))
@@ -8,6 +17,17 @@ function subscribe<A extends unknown[]>(channel: string, cb: (...args: A) => voi
 }
 
 let readToken = 0
+let transferToken = 0
+
+function withTransferProgress<T>(
+  onProgress: ((p: TransferProgress) => void) | undefined,
+  run: (token?: number) => Promise<T>
+): Promise<T> {
+  if (!onProgress) return run()
+  const token = ++transferToken
+  const off = subscribe<[number, TransferProgress]>('files:transferProgress', (t, p) => t === token && onProgress(p))
+  return run(token).finally(off)
+}
 
 const api: AppApi = {
   vaultState: () => ipcRenderer.invoke('vault:state'),
@@ -56,8 +76,10 @@ const api: AppApi = {
   onCampaignsSaved: (cb) => subscribe<[Campaign[]]>('campaigns:saved', cb),
   forgetHostKey: (id) => ipcRenderer.invoke('device:forgetHostKey', id),
   listFiles: (id, dir) => ipcRenderer.invoke('files:list', id, dir),
-  downloadFiles: (id, remotePaths) => ipcRenderer.invoke('files:download', id, remotePaths),
-  dragFiles: (id, remotePaths) => ipcRenderer.invoke('files:drag', id, remotePaths),
+  downloadFiles: (id, remotePaths, onProgress) =>
+    withTransferProgress(onProgress, (token) => ipcRenderer.invoke('files:download', id, remotePaths, token)),
+  dragFiles: (id, remotePaths, onProgress) =>
+    withTransferProgress(onProgress, (token) => ipcRenderer.invoke('files:drag', id, remotePaths, token)),
   renameFile: (id, from, to) => ipcRenderer.invoke('files:rename', id, from, to),
   removeFiles: (id, remotePaths) => ipcRenderer.invoke('files:remove', id, remotePaths),
   readRemoteFile: async (id, p, maxBytes, onProgress) => {
@@ -71,7 +93,8 @@ const api: AppApi = {
     }
   },
   writeRemoteFile: (id, p, data, expectMtime) => ipcRenderer.invoke('files:write', id, p, data, expectMtime),
-  uploadFiles: (id, remoteDir, localPaths) => ipcRenderer.invoke('files:upload', id, remoteDir, localPaths),
+  uploadFiles: (id, remoteDir, localPaths, onProgress) =>
+    withTransferProgress(onProgress, (token) => ipcRenderer.invoke('files:upload', id, remoteDir, localPaths, token)),
   pathForFile: (file) => webUtils.getPathForFile(file),
   openLocalPath: (p) => ipcRenderer.invoke('app:openLocalPath', p),
   openShell: (id, cols, rows) => ipcRenderer.invoke('shell:open', id, cols, rows),

@@ -3,8 +3,11 @@ import path from 'node:path'
 import type { SFTPWrapper, Stats } from 'ssh2'
 import type { RemoteEntry, RemoteFileHead, RemoteListing } from '../shared/types'
 
-/** Bytes copied so far and in total. */
-export type Progress = (done: number, total: number) => void
+/**
+ * Bytes copied so far and in total, plus how many files are finished / how many there are.
+ * `filesDone` / `filesTotal` are optional so older call sites (actions) can ignore them.
+ */
+export type Progress = (bytesDone: number, bytesTotal: number, filesDone?: number, filesTotal?: number) => void
 
 export interface Transferred {
   files: number
@@ -82,14 +85,16 @@ async function copyAll(
   progress: Progress
 ): Promise<Transferred> {
   const total = items.reduce((n, f) => n + f.size, 0)
+  const filesTotal = items.length
   let completed = 0
+  let filesDone = 0
   const inFlight = new Map<number, number>()
   const report = (): void => {
     let flying = 0
     for (const n of inFlight.values()) flying += n
-    progress(completed + flying, total)
+    progress(completed + flying, total, filesDone, filesTotal)
   }
-  progress(0, total)
+  progress(0, total, 0, filesTotal)
   await mapPool(items, TRANSFER_CONCURRENCY, async (item, i) => {
     inFlight.set(i, 0)
     await copy(item, (n) => {
@@ -97,6 +102,7 @@ async function copyAll(
       report()
     })
     completed += item.size
+    filesDone++
     inFlight.delete(i)
     report()
   })
