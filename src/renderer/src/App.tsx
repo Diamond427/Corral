@@ -1,16 +1,25 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { programOf } from '../../shared/checkTree'
 import { isMockHost } from '../../shared/naming'
-import type { ActionRun, AppConfig, DeviceChecks, DeviceStatus, FileTab, VaultState } from '../../shared/types'
+import type {
+  ActionRun,
+  AppConfig,
+  DeviceChecks,
+  DeviceStatus,
+  DeviceTabPark,
+  FileTab,
+  FileTabSnapshot,
+  VaultState
+} from '../../shared/types'
 import ActionsPage from './ActionsPage'
 import { api, errorText } from './api'
 import ChecksPage from './ChecksPage'
 import Dashboard from './Dashboard'
 import DeviceDialog from './DeviceDialog'
-import DeviceView from './DeviceView'
+import DeviceView, { type DeviceViewHandle } from './DeviceView'
 import { campaignSummary, selectedCampaign, useCampaigns, useSelectedCampaign } from './campaignState'
 import CampaignsPage from './CampaignsPage'
-import FilePreview from './FilePreview'
+import FilePreview, { type FilePreviewHandle } from './FilePreview'
 import { ActionsIcon, CampaignsIcon, ChecksIcon, DashboardIcon, LockIcon, ProgramsIcon, SettingsIcon } from './icons'
 import LockScreen from './LockScreen'
 import ProgramsPage from './ProgramsPage'
@@ -33,32 +42,15 @@ const NAV: { page: Page; label: string; icon: React.ReactNode; expert?: boolean 
 const hiddenDevices = (config: AppConfig | null): AppConfig['devices'] =>
   config && !config.developerMode ? config.devices.filter((d) => isMockHost(d.host)) : []
 
-function parseFileTabs(raw: string | null): FileTab[] {
-  if (!raw) return []
-  try {
-    const parsed: unknown = JSON.parse(raw)
-    if (!Array.isArray(parsed)) return []
-    return parsed.flatMap((item) => {
-      if (!item || typeof item !== 'object') return []
-      const f = item as Record<string, unknown>
-      if (typeof f.deviceId !== 'string' || typeof f.path !== 'string' || typeof f.name !== 'string') return []
-      const id = typeof f.id === 'string' ? f.id : `file:${f.deviceId}:${f.path}`
-      return [{ id, deviceId: f.deviceId, path: f.path, name: f.name, size: typeof f.size === 'number' ? f.size : 0 }]
-    })
-  } catch {
-    return []
-  }
-}
-
 /**
  * Seed from the URL hash when this window was opened by dragging a tab out
- * (`#home=0&tabs=…&active=…`) or popping a file viewer (`#home=0&files=…`).
- * Only the first window keeps the home tab.
+ * (`#home=0&tabs=…&active=…`) or popping a file viewer (`#home=0&fileSeed=…`).
+ * Only the first window keeps the home tab. File content is fetched via `takeFileSeed`.
  */
 function readTabSeed(): {
   tabs: string[]
   active: string | null
-  files: FileTab[]
+  fileSeed: string | null
   activeFile: string | null
   home: boolean
 } {
@@ -66,19 +58,40 @@ function readTabSeed(): {
   const home = params.get('home') !== '0'
   const tabs = (params.get('tabs') ?? '').split(',').map((s) => s.trim()).filter(Boolean)
   const active = params.get('active')
-  const files = parseFileTabs(params.get('files'))
+  const fileSeed = params.get('fileSeed')
   const activeFile = params.get('activeFile')
   if (location.hash) history.replaceState(null, '', location.pathname + location.search)
   return {
     tabs,
     active: active && tabs.includes(active) ? active : tabs[0] ?? null,
-    files,
-    activeFile: activeFile && files.some((f) => f.id === activeFile) ? activeFile : files[0]?.id ?? null,
+    fileSeed,
+    activeFile,
     home
   }
 }
 
 const tabSeed = readTabSeed()
+
+function sameSnapshot(a?: FileTabSnapshot, b?: FileTabSnapshot): boolean {
+  if (a === b) return true
+  if (!a || !b || a.kind !== b.kind) return false
+  if (a.kind === 'text' && b.kind === 'text') {
+    return (
+      a.text === b.text &&
+      a.draft === b.draft &&
+      a.mtime === b.mtime &&
+      a.truncated === b.truncated &&
+      a.crlf === b.crlf &&
+      a.bom === b.bom &&
+      a.readOnly === b.readOnly
+    )
+  }
+  if (a.kind === 'image' && b.kind === 'image') {
+    return a.data === b.data && a.mime === b.mime && a.width === b.width && a.height === b.height
+  }
+  if (a.kind === 'error' && b.kind === 'error') return a.message === b.message
+  return true
+}
 
 export default function App(): React.JSX.Element {
   const [vault, setVault] = useState<VaultState | null>(null)
@@ -93,19 +106,70 @@ export default function App(): React.JSX.Element {
   /** Device ids open as tabs, in tab order. */
   const [tabs, setTabs] = useState<string[]>(() => tabSeed.tabs)
   /** The device tab shown; null: the home tab (home window only), or a file tab is active. */
-  const [activeTab, setActiveTab] = useState<string | null>(() => (tabSeed.activeFile ? null : tabSeed.active))
+  const [activeTab, setActiveTab] = useState<string | null>(() => (tabSeed.fileSeed || tabSeed.activeFile ? null : tabSeed.active))
   /** File viewer tabs (popped out of the dialog into their own window). */
-  const [fileTabs, setFileTabs] = useState<FileTab[]>(() => tabSeed.files)
-  const [activeFile, setActiveFile] = useState<string | null>(() => tabSeed.activeFile)
+  const [fileTabs, setFileTabs] = useState<FileTab[]>([])
+  const [activeFile, setActiveFile] = useState<string | null>(null)
+  const [filesReady, setFilesReady] = useState(!tabSeed.fileSeed)
   const [dirtyFiles, setDirtyFiles] = useState<Record<string, boolean>>({})
+  /** Parked shell/files/preview for device tabs that just arrived (or were seeded). */
+  const [deviceParks, setDeviceParks] = useState<Record<string, DeviceTabPark>>({})
+  const [parksReady, setParksReady] = useState(tabSeed.tabs.length === 0)
   /** null: closed; '': adding a new device; otherwise the id of the device being edited. */
   const [dialog, setDialog] = useState<string | null>(null)
   const [campaigns, setCampaigns] = useCampaigns(!!vault?.unlocked)
   const [campaignId, selectCampaign] = useSelectedCampaign()
+  const deviceViews = useRef<Record<string, DeviceViewHandle | null>>({})
+  const filePreviews = useRef<Record<string, FilePreviewHandle | null>>({})
+  const fileTabsRef = useRef(fileTabs)
+  fileTabsRef.current = fileTabs
+
+  const applyDevicePark = useCallback((park: DeviceTabPark): void => {
+    setDeviceParks((prev) => (prev[park.deviceId] === park ? prev : { ...prev, [park.deviceId]: park }))
+  }, [])
 
   const refreshVault = useCallback(() => void api.vaultState().then(setVault), [])
 
   useEffect(refreshVault, [refreshVault])
+
+  useEffect(() => {
+    let cancelled = false
+    const apply = (files: FileTab[], active: string | null): void => {
+      if (cancelled || files.length === 0) return
+      setFileTabs(files)
+      setActiveFile(active && files.some((f) => f.id === active) ? active : files[0].id)
+      setFilesReady(true)
+    }
+    const offSeed = api.onSeedFiles((files, active) => apply(files, active))
+    void api.takeFileSeed(tabSeed.fileSeed ?? '').then((files) => {
+      if (cancelled) return
+      if (files && files.length > 0) apply(files, tabSeed.activeFile)
+      else if (!tabSeed.fileSeed) setFilesReady(true)
+      else setTimeout(() => {
+        if (!cancelled) setFilesReady(true)
+      }, 2000)
+    })
+    return () => {
+      cancelled = true
+      offSeed()
+    }
+  }, [])
+
+  useEffect(() => {
+    let cancelled = false
+    const offPark = api.onDevicePark((park) => {
+      if (!cancelled) applyDevicePark(park)
+    })
+    void Promise.all(tabSeed.tabs.map((id) => api.takeDevicePark(id))).then((parks) => {
+      if (cancelled) return
+      for (const park of parks) if (park) applyDevicePark(park)
+      setParksReady(true)
+    })
+    return () => {
+      cancelled = true
+      offPark()
+    }
+  }, [applyDevicePark])
 
   useEffect(() => {
     const offLocked = api.onLocked(() => {
@@ -118,6 +182,7 @@ export default function App(): React.JSX.Element {
       setFileTabs([])
       setActiveFile(null)
       setDirtyFiles({})
+      setDeviceParks({})
       setPage('dashboard')
       setDialog(null)
       refreshVault()
@@ -152,10 +217,17 @@ export default function App(): React.JSX.Element {
         return next
       })
     })
-    const offAccept = api.onAcceptDeviceTab((id) => {
+    const offAccept = api.onAcceptDeviceTab((id, park) => {
+      if (park) applyDevicePark(park)
       setTabs((prev) => (prev.includes(id) ? prev : [...prev, id]))
       setActiveFile(null)
       setActiveTab(id)
+    })
+    const offAcceptFile = api.onAcceptFileTab((file) => {
+      const next = { ...file, epoch: file.epoch ?? Date.now() }
+      setFileTabs((prev) => [...prev.filter((f) => f.id !== next.id), next])
+      setActiveTab(null)
+      setActiveFile(next.id)
     })
     return () => {
       offStatus()
@@ -163,8 +235,9 @@ export default function App(): React.JSX.Element {
       offActions()
       offConfig()
       offAccept()
+      offAcceptFile()
     }
-  }, [vault?.unlocked])
+  }, [vault?.unlocked, applyDevicePark])
 
   const fullConfig = useRef(config)
   fullConfig.current = config
@@ -227,9 +300,7 @@ export default function App(): React.JSX.Element {
     })
   }
 
-  const closeFileTab = (id: string): void => {
-    const tab = fileTabs.find((f) => f.id === id)
-    if (dirtyFiles[id] && tab && !confirm(`Discard your changes to ${tab.name}?`)) return
+  const removeFileTab = (id: string): void => {
     setFileTabs((prev) => {
       const i = prev.findIndex((f) => f.id === id)
       const rest = prev.filter((f) => f.id !== id)
@@ -253,6 +324,12 @@ export default function App(): React.JSX.Element {
       })
       return rest
     })
+  }
+
+  const closeFileTab = (id: string): void => {
+    const tab = fileTabs.find((f) => f.id === id)
+    if (dirtyFiles[id] && tab && !confirm(`Discard your changes to ${tab.name}?`)) return
+    removeFileTab(id)
   }
 
   const selectTitleTab = (id: string): void => {
@@ -336,9 +413,29 @@ export default function App(): React.JSX.Element {
     setFileTabs([])
     setActiveFile(null)
     setDirtyFiles({})
+    setDeviceParks({})
     setPage('dashboard')
     refreshVault()
   }
+
+  const parkDeviceTab = (deviceId: string): DeviceTabPark | undefined => deviceViews.current[deviceId]?.park()
+
+  const parkFileTab = (fileId: string): FileTab | undefined => {
+    const tab = fileTabsRef.current.find((f) => f.id === fileId)
+    if (!tab) return undefined
+    const snapshot = filePreviews.current[fileId]?.snapshot() ?? tab.snapshot
+    return { ...tab, snapshot, epoch: Date.now() }
+  }
+
+  useEffect(() => {
+    if (!window.jmSelftest) return
+    window.__corralParkDevice = parkDeviceTab
+    window.__corralParkFile = parkFileTab
+    return () => {
+      delete window.__corralParkDevice
+      delete window.__corralParkFile
+    }
+  }, [])
 
   const downloadFileTab = async (tab: FileTab): Promise<void> => {
     try {
@@ -349,7 +446,7 @@ export default function App(): React.JSX.Element {
     }
   }
 
-  if (!vault || !vault.unlocked || !view) {
+  if (!vault || !vault.unlocked || !view || !filesReady || !parksReady) {
     return (
       <div className="app">
         <TitleBar home={hasHome} />
@@ -386,7 +483,8 @@ export default function App(): React.JSX.Element {
         host: f.path,
         program: device ? `${device.name}${device.host ? ` · ${device.host}` : ''}` : undefined,
         state: statuses[f.deviceId]?.state ?? 'offline',
-        kind: 'file' as const
+        kind: 'file' as const,
+        file: f
       }
     })
   ]
@@ -410,7 +508,21 @@ export default function App(): React.JSX.Element {
           }
           onSelect={selectTitleTab}
           onClose={closeTitleTab}
-          onDetach={closeTab}
+          onDetach={(id) => {
+            if (fileTabs.some((f) => f.id === id)) removeFileTab(id)
+            else {
+              delete deviceViews.current[id]
+              setDeviceParks((prev) => {
+                if (!(id in prev)) return prev
+                const next = { ...prev }
+                delete next[id]
+                return next
+              })
+              closeTab(id)
+            }
+          }}
+          onParkDevice={parkDeviceTab}
+          onParkFile={parkFileTab}
         />
         {hasHome && (
           <div className="home" hidden={!showHome}>
@@ -496,6 +608,9 @@ export default function App(): React.JSX.Element {
             {openDevices.map((device) => (
               <DeviceView
                 key={device.id}
+                ref={(handle) => {
+                  deviceViews.current[device.id] = handle
+                }}
                 active={device.id === activeTab}
                 device={{ ...device, username: device.username || view.defaultUsername }}
                 status={statuses[device.id]}
@@ -505,6 +620,7 @@ export default function App(): React.JSX.Element {
                 onSave={save}
                 checkResults={checkResults[device.id]}
                 actionRun={actionRuns[device.id]}
+                restore={deviceParks[device.id] ?? null}
               />
             ))}
           </div>
@@ -513,17 +629,30 @@ export default function App(): React.JSX.Element {
           <div className="file-tabs" hidden={!showFile}>
             {fileTabs.map((f) => (
               <FilePreview
-                key={f.id}
+                key={`${f.id}:${f.epoch ?? 0}`}
+                ref={(handle) => {
+                  filePreviews.current[f.id] = handle
+                }}
                 mode="page"
                 active={f.id === activeFile}
                 deviceId={f.deviceId}
                 path={f.path}
                 name={f.name}
                 size={f.size}
+                snapshot={f.snapshot}
                 onClose={() => closeFileTab(f.id)}
                 onDownload={() => void downloadFileTab(f)}
                 onDirtyChange={(dirty) =>
                   setDirtyFiles((prev) => (prev[f.id] === dirty ? prev : { ...prev, [f.id]: dirty }))
+                }
+                onSnapshot={(snapshot) =>
+                  setFileTabs((prev) => {
+                    const i = prev.findIndex((tab) => tab.id === f.id)
+                    if (i < 0 || sameSnapshot(prev[i].snapshot, snapshot)) return prev
+                    const next = prev.slice()
+                    next[i] = { ...prev[i], snapshot }
+                    return next
+                  })
                 }
               />
             ))}

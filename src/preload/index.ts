@@ -6,6 +6,8 @@ import type {
   DeviceChecks,
   DeviceStatus,
   AppApi,
+  DeviceTabPark,
+  FileTab,
   TransferProgress,
   UsageKind
 } from '../shared/types'
@@ -43,11 +45,17 @@ const api: AppApi = {
   onLocked: (cb) => subscribe('vault:locked', cb),
   onUnlocked: (cb) => subscribe('vault:unlocked', cb),
   previewDeviceTabDrop: () => ipcRenderer.invoke('tabs:target'),
-  dropDeviceTab: (deviceId) => ipcRenderer.invoke('tabs:drop', deviceId),
+  dropDeviceTab: (deviceId, park) => ipcRenderer.invoke('tabs:drop', deviceId, park),
+  dropFileTab: (file) => ipcRenderer.invoke('tabs:dropFile', file),
   endDeviceTabDrag: () => ipcRenderer.invoke('tabs:dragEnd'),
-  onAcceptDeviceTab: (cb) => subscribe<[string]>('tabs:accept', cb),
+  onAcceptDeviceTab: (cb) => subscribe<[string, DeviceTabPark | undefined]>('tabs:accept', cb),
+  onAcceptFileTab: (cb) => subscribe<[FileTab]>('tabs:acceptFile', cb),
   onTabHighlight: (cb) => subscribe<[boolean]>('tabs:highlight', cb),
   popOutFile: (file) => ipcRenderer.invoke('files:popOut', file),
+  takeFileSeed: (token) => ipcRenderer.invoke('files:takeSeed', token),
+  onSeedFiles: (cb) => subscribe<[FileTab[], string | null]>('tabs:seedFiles', cb),
+  takeDevicePark: (deviceId) => ipcRenderer.invoke('tabs:takeDevicePark', deviceId),
+  onDevicePark: (cb) => subscribe<[DeviceTabPark]>('tabs:devicePark', cb),
   getStatuses: () => ipcRenderer.invoke('status:all'),
   onStatus: (cb) => subscribe<[DeviceStatus]>('status:update', cb),
   exec: (id, command, sudo) => ipcRenderer.invoke('device:exec', id, command, sudo),
@@ -99,9 +107,13 @@ const api: AppApi = {
   pathForFile: (file) => webUtils.getPathForFile(file),
   openLocalPath: (p) => ipcRenderer.invoke('app:openLocalPath', p),
   openShell: (id, cols, rows) => ipcRenderer.invoke('shell:open', id, cols, rows),
+  parkShell: (sid, epoch) => ipcRenderer.invoke('shell:park', sid, epoch),
+  adoptShell: (sid, cols, rows) => ipcRenderer.invoke('shell:adopt', sid, cols, rows),
+  hasShell: (sid) => ipcRenderer.invoke('shell:has', sid),
+  closeParkedShell: (sid) => ipcRenderer.invoke('shell:closeParked', sid),
   writeShell: (sid, data) => ipcRenderer.send('shell:write', sid, data),
   resizeShell: (sid, cols, rows) => ipcRenderer.send('shell:resize', sid, cols, rows),
-  closeShell: (sid) => ipcRenderer.send('shell:close', sid),
+  closeShell: (sid) => ipcRenderer.invoke('shell:close', sid),
   onShellData: (cb) => subscribe<[string, string]>('shell:data', cb),
   onShellExit: (cb) => subscribe<[string, string]>('shell:exit', cb),
   openConfigFolder: () => ipcRenderer.invoke('app:openConfigFolder'),
@@ -112,3 +124,4 @@ const api: AppApi = {
 }
 
 contextBridge.exposeInMainWorld('api', api)
+if (process.env.JM_SELFTEST) contextBridge.exposeInMainWorld('jmSelftest', true)

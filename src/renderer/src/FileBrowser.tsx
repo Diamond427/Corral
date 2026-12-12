@@ -1,8 +1,8 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useImperativeHandle, useRef, useState, type Ref } from 'react'
 import { formatBytes } from '../../shared/checkTree'
-import type { RemoteEntry, RemoteListing, TransferProgress } from '../../shared/types'
+import type { DeviceTabPark, FileTabSnapshot, RemoteEntry, RemoteListing, TransferProgress } from '../../shared/types'
 import { api, errorText } from './api'
-import FilePreview, { confirmPreviewSize, previewKind } from './FilePreview'
+import FilePreview, { confirmPreviewSize, previewKind, type FilePreviewHandle } from './FilePreview'
 import {
   DownloadIcon,
   EyeIcon,
@@ -16,6 +16,10 @@ import {
   UploadIcon
 } from './icons'
 
+export interface FileBrowserHandle {
+  park(): Pick<DeviceTabPark, 'filesPath' | 'preview'>
+}
+
 interface Props {
   deviceId: string
   online: boolean
@@ -24,6 +28,9 @@ interface Props {
   terminalCwd?: string | null
   /** Types `cd <folder>` into the terminal. */
   onCd(path: string): void
+  /** Folder / open preview restored after the device tab was dragged here. */
+  restore?: Pick<DeviceTabPark, 'filesPath' | 'preview'> | null
+  ref?: Ref<FileBrowserHandle>
 }
 
 type Status = {
@@ -53,13 +60,22 @@ const TYPE_RESET_MS = 1000
 const join = (dir: string, name: string): string => (dir === '/' ? `/${name}` : `${dir}/${name}`)
 const parent = (dir: string): string => dir.slice(0, dir.lastIndexOf('/')) || '/'
 
+const samePreviewSnap = (a?: FileTabSnapshot, b?: FileTabSnapshot): boolean => {
+  if (a === b) return true
+  if (!a || !b || a.kind !== b.kind) return false
+  if (a.kind === 'text' && b.kind === 'text') {
+    return a.text === b.text && a.draft === b.draft && a.mtime === b.mtime
+  }
+  return true
+}
+
 /** Set while our own files are being dragged out, so dropping them back on a list doesn't upload them. */
 let draggingOut = false
 
 /** Left side bar of the device screen: browse the device's folders over SFTP, preview, rename, download, upload. */
-export default function FileBrowser({ deviceId, online, hidden, terminalCwd, onCd }: Props): React.JSX.Element {
+export default function FileBrowser({ deviceId, online, hidden, terminalCwd, onCd, restore, ref }: Props): React.JSX.Element {
   const [listing, setListing] = useState<RemoteListing | null>(null)
-  const [pathInput, setPathInput] = useState('~')
+  const [pathInput, setPathInput] = useState(() => restore?.filesPath ?? '~')
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [showHidden, setShowHidden] = useState(() => localStorage.getItem(HIDDEN_KEY) === '1')
@@ -70,18 +86,54 @@ export default function FileBrowser({ deviceId, online, hidden, terminalCwd, onC
   /** The row the keyboard is on. */
   const [cursor, setCursor] = useState<string | null>(null)
   const [renaming, setRenaming] = useState<{ name: string; value: string } | null>(null)
-  const [preview, setPreview] = useState<RemoteEntry | null>(null)
+  const [preview, setPreview] = useState<(RemoteEntry & { fullPath?: string }) | null>(() =>
+    restore?.preview
+      ? {
+          name: restore.preview.name,
+          kind: 'file',
+          size: restore.preview.size,
+          mtime: 0,
+          fullPath: restore.preview.path
+        }
+      : null
+  )
+  const [previewSnapshot, setPreviewSnapshot] = useState<FileTabSnapshot | undefined>(() => restore?.preview?.snapshot)
+  const [previewSeed, setPreviewSeed] = useState<FileTabSnapshot | undefined>(() => restore?.preview?.snapshot)
   const [menu, setMenu] = useState<Menu | null>(null)
   const [status, setStatus] = useState<Status | null>(null)
   const [dragOver, setDragOver] = useState(false)
   const listRef = useRef<HTMLDivElement>(null)
   const menuRef = useRef<HTMLDivElement>(null)
+  const previewRef = useRef<FilePreviewHandle>(null)
   const request = useRef(0)
   const typed = useRef({ text: '', at: 0 })
   const typedTimer = useRef<ReturnType<typeof setTimeout>>(undefined)
-  const listingPath = useRef<string | null>(null)
+  const listingPath = useRef<string | null>(restore?.filesPath ?? null)
+  const restorePath = useRef(restore?.filesPath)
   /** What's been typed to select a row, shown briefly; `miss` when nothing matches. */
   const [typedShown, setTypedShown] = useState<{ text: string; miss: boolean } | null>(null)
+
+  const previewState = useRef({ preview, listing, previewSnapshot })
+  previewState.current = { preview, listing, previewSnapshot }
+
+  useImperativeHandle(ref, () => ({
+    park() {
+      const filesPath = listingPath.current ?? undefined
+      const { preview: open, listing: list, previewSnapshot: snap } = previewState.current
+      if (!open) return { filesPath }
+      const path = open.fullPath ?? (list ? join(list.path, open.name) : undefined)
+      if (!path) return { filesPath }
+      return {
+        filesPath,
+        preview: {
+          path,
+          name: open.name,
+          size: open.size,
+          snapshot: previewRef.current?.snapshot() ?? snap
+        }
+      }
+    }
+  }))
 
   const selectOnly = (name: string | null): void => {
     setSelected(name ? [name] : [])
@@ -125,7 +177,7 @@ export default function FileBrowser({ deviceId, online, hidden, terminalCwd, onC
 
   const current = listing?.path
   useEffect(() => {
-    if (online) void load(current ?? '~')
+    if (online) void load(current ?? restorePath.current ?? '~')
     // Reload only when the device comes (back) online.
   }, [online])
 
@@ -177,6 +229,8 @@ export default function FileBrowser({ deviceId, online, hidden, terminalCwd, onC
   const openPreview = (e: RemoteEntry): void => {
     const kind = previewKind(e.name)
     if (kind && !confirmPreviewSize(e.name, e.size, kind)) return
+    setPreviewSeed(undefined)
+    setPreviewSnapshot(undefined)
     setPreview(e)
   }
 
@@ -664,18 +718,26 @@ export default function FileBrowser({ deviceId, online, hidden, terminalCwd, onC
           {!menu.onItem && <button onClick={() => void load(listing!.path)}>Refresh</button>}
         </div>
       )}
-      {preview && listing && (
+      {preview && (
         <FilePreview
+          key={preview.fullPath ?? `${listing?.path ?? ''}/${preview.name}`}
+          ref={previewRef}
           deviceId={deviceId}
-          path={join(listing.path, preview.name)}
+          path={preview.fullPath ?? (listing ? join(listing.path, preview.name) : preview.name)}
           name={preview.name}
           size={preview.size}
+          snapshot={previewSeed}
           onClose={() => {
             setPreview(null)
+            setPreviewSeed(undefined)
+            setPreviewSnapshot(undefined)
             focusList()
           }}
           onDownload={() => void download([preview])}
           onSaved={() => listing && void load(listing.path, preview.name)}
+          onSnapshot={(snap) => {
+            setPreviewSnapshot((prev) => (samePreviewSnap(prev, snap) ? prev : snap))
+          }}
         />
       )}
     </aside>

@@ -1,5 +1,6 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useImperativeHandle, useRef, useState, type Ref } from 'react'
 import { formatBytes } from '../../shared/checkTree'
+import type { FileTabSnapshot } from '../../shared/types'
 import { api, errorText } from './api'
 import CodeEditor from './CodeEditor'
 import { PopOutIcon } from './icons'
@@ -143,7 +144,67 @@ type State =
   | { kind: 'error'; message: string }
   | ({ kind: 'text' } & TextFile)
   | { kind: 'binary' }
-  | { kind: 'image'; url: string; width?: number; height?: number }
+  | { kind: 'image'; url: string; data: Uint8Array; mime: string; width?: number; height?: number }
+
+function imageState(data: Uint8Array, mime: string, width?: number, height?: number): Extract<State, { kind: 'image' }> {
+  const url = URL.createObjectURL(new Blob([data as Uint8Array<ArrayBuffer>], mime ? { type: mime } : {}))
+  return { kind: 'image', url, data, mime, width, height }
+}
+
+function snapshotOf(state: State, draft: string): FileTabSnapshot | undefined {
+  if (state.kind === 'loading') return undefined
+  if (state.kind === 'text') {
+    return {
+      kind: 'text',
+      text: state.text,
+      draft,
+      truncated: state.truncated,
+      mtime: state.mtime,
+      crlf: state.crlf,
+      bom: state.bom,
+      readOnly: state.readOnly
+    }
+  }
+  if (state.kind === 'image') {
+    return { kind: 'image', data: state.data, mime: state.mime, width: state.width, height: state.height }
+  }
+  if (state.kind === 'unknown' || state.kind === 'binary') return { kind: state.kind }
+  if (state.kind === 'error') return { kind: 'error', message: state.message }
+  return undefined
+}
+
+function initFromSnapshot(
+  snapshot: FileTabSnapshot | undefined,
+  name: string
+): { kind: PreviewKind | null; state: State; draft: string; progress: number | null; skipFetch: boolean } {
+  if (!snapshot) {
+    const kind = previewKind(name)
+    return { kind, state: kind ? { kind: 'loading' } : { kind: 'unknown' }, draft: '', progress: kind ? 0 : null, skipFetch: false }
+  }
+  if (snapshot.kind === 'text') {
+    const { draft: _d, ...file } = snapshot
+    return {
+      kind: 'text',
+      state: { kind: 'text', text: file.text, truncated: file.truncated, mtime: file.mtime, crlf: file.crlf, bom: file.bom, readOnly: file.readOnly },
+      draft: snapshot.draft,
+      progress: null,
+      skipFetch: true
+    }
+  }
+  if (snapshot.kind === 'image') {
+    return {
+      kind: 'image',
+      state: imageState(snapshot.data, snapshot.mime, snapshot.width, snapshot.height),
+      draft: '',
+      progress: null,
+      skipFetch: true
+    }
+  }
+  if (snapshot.kind === 'error') {
+    return { kind: previewKind(name), state: { kind: 'error', message: snapshot.message }, draft: '', progress: null, skipFetch: true }
+  }
+  return { kind: null, state: { kind: snapshot.kind }, draft: '', progress: null, skipFetch: true }
+}
 
 function decodeText(data: Uint8Array, truncated: boolean, mtime: number): TextFile {
   const bom = BOM.every((b, i) => data[i] === b)
@@ -170,6 +231,11 @@ function encodeText(text: string, file: TextFile): Uint8Array {
   return out
 }
 
+export interface FilePreviewHandle {
+  /** Live content for tab drag / merge (includes unsaved draft). */
+  snapshot(): FileTabSnapshot | undefined
+}
+
 interface Props {
   deviceId: string
   path: string
@@ -179,12 +245,17 @@ interface Props {
   mode?: 'dialog' | 'page'
   /** When mode is page and this tab is hidden, skip Ctrl+S. */
   active?: boolean
+  /** Already-loaded content when the tab was moved from another window. */
+  snapshot?: FileTabSnapshot
   onClose(): void
   onDownload(): void
   /** After the file was saved (sizes in the list are out of date). */
   onSaved?(): void
   /** Page mode: parent asks before closing a dirty tab. */
   onDirtyChange?(dirty: boolean): void
+  /** Keep the parent FileTab's snapshot current for merge / detach. */
+  onSnapshot?(snapshot: FileTabSnapshot | undefined): void
+  ref?: Ref<FilePreviewHandle>
 }
 
 /** Shows (and edits) a text file or shows an image from the device; for unknown types asks which viewer to use. */
@@ -195,28 +266,34 @@ export default function FilePreview({
   size: listedSize,
   mode = 'dialog',
   active = true,
+  snapshot: seedSnapshot,
   onClose,
   onDownload,
   onSaved,
-  onDirtyChange
+  onDirtyChange,
+  onSnapshot,
+  ref
 }: Props): React.JSX.Element {
   const page = mode === 'page'
   const ext = extension(name)
-  const [kind, setKind] = useState<PreviewKind | null>(() => previewKind(name))
+  const init = useRef(initFromSnapshot(seedSnapshot, name)).current
+  /** When the tab/dialog was seeded with a snapshot, never re-fetch (Strict Mode runs effects twice). */
+  const seeded = useRef(init.skipFetch)
+  const [kind, setKind] = useState<PreviewKind | null>(() => init.kind)
   const [remember, setRemember] = useState(false)
-  const [state, setState] = useState<State>(kind ? { kind: 'loading' } : { kind: 'unknown' })
+  const [state, setState] = useState<State>(() => init.state)
   /** Share of the download done, 0–1; null when there's no line to show. */
-  const [progress, setProgress] = useState<number | null>(kind ? 0 : null)
+  const [progress, setProgress] = useState<number | null>(() => init.progress)
   const [size, setSize] = useState(listedSize)
-  const [draft, setDraft] = useState('')
+  const [draft, setDraft] = useState(() => init.draft)
   const [saving, setSaving] = useState(false)
   const [saveError, setSaveError] = useState('')
   const [popping, setPopping] = useState(false)
 
   useEffect(() => {
+    if (seeded.current) return
     if (!kind) return
     let cancelled = false
-    let url: string | null = null
     let hide: ReturnType<typeof setTimeout> | undefined
     setState({ kind: 'loading' })
     setProgress(0)
@@ -231,9 +308,14 @@ export default function FilePreview({
         finish()
         setSize(size)
         if (kind === 'image') {
-          const type = IMAGE_TYPES[ext] ?? (/^\s*<(\?xml|svg)/.test(new TextDecoder().decode(data.subarray(0, 100))) ? 'image/svg+xml' : '')
-          url = URL.createObjectURL(new Blob([data as Uint8Array<ArrayBuffer>], type ? { type } : {}))
-          return setState({ kind: 'image', url })
+          const type =
+            IMAGE_TYPES[ext] ?? (/^\s*<(\?xml|svg)/.test(new TextDecoder().decode(data.subarray(0, 100))) ? 'image/svg+xml' : '')
+          const image = imageState(data, type)
+          if (cancelled) {
+            URL.revokeObjectURL(image.url)
+            return
+          }
+          return setState(image)
         }
         if (data.subarray(0, 8000).includes(0)) return setState({ kind: 'binary' })
         const file = decodeText(data, truncated, mtime)
@@ -248,18 +330,44 @@ export default function FilePreview({
     return () => {
       cancelled = true
       clearTimeout(hide)
-      if (url) URL.revokeObjectURL(url)
     }
   }, [deviceId, path, ext, kind])
+
+  const imageUrl = state.kind === 'image' ? state.url : null
+  useEffect(() => {
+    if (!imageUrl) return
+    return () => URL.revokeObjectURL(imageUrl)
+  }, [imageUrl])
 
   const text = state.kind === 'text' ? state : null
   const editable = !!text && !text.readOnly
   const dirty = editable && draft !== text.text
 
+  const onDirtyChangeRef = useRef(onDirtyChange)
+  onDirtyChangeRef.current = onDirtyChange
   useEffect(() => {
-    onDirtyChange?.(dirty)
-    return () => onDirtyChange?.(false)
-  }, [dirty, onDirtyChange])
+    onDirtyChangeRef.current?.(dirty)
+    return () => onDirtyChangeRef.current?.(false)
+  }, [dirty])
+
+  const onSnapshotRef = useRef(onSnapshot)
+  onSnapshotRef.current = onSnapshot
+  useEffect(() => {
+    onSnapshotRef.current?.(snapshotOf(state, draft))
+  }, [state, draft])
+
+  useImperativeHandle(ref, () => ({
+    snapshot: () => snapshotOf(state, draft)
+  }))
+
+  useEffect(() => {
+    if (!window.jmSelftest) return
+    const set = (text: string): void => setDraft(text)
+    window.__corralSetPreviewDraft = set
+    return () => {
+      if (window.__corralSetPreviewDraft === set) delete window.__corralSetPreviewDraft
+    }
+  }, [])
 
   const view = (next: PreviewKind): void => {
     if (!confirmPreviewSize(name, size, next)) return
@@ -307,11 +415,10 @@ export default function FilePreview({
   }
 
   const popOut = async (): Promise<void> => {
-    if (popping) return
-    if (dirty && !confirm(`Discard your changes to ${name} and open in a new window?`)) return
+    if (popping || state.kind === 'loading') return
     setPopping(true)
     try {
-      await api.popOutFile({ deviceId, path, name, size })
+      await api.popOutFile({ deviceId, path, name, size, snapshot: snapshotOf(state, draft) })
       onClose()
     } catch (err) {
       alert(errorText(err))
@@ -368,7 +475,7 @@ export default function FilePreview({
           )}
           <CodeEditor
             value={editable ? draft : text.text}
-            onChange={setDraft}
+            onChange={(v) => setDraft(v.replace(/\r\n/g, '\n'))}
             language={languageOf(name)}
             readOnly={!editable}
             height="fill"

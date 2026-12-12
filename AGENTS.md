@@ -57,13 +57,14 @@ This file is the context for any AI agent or developer continuing the work. Keep
  icon + "Corral"), then one tab per open device (status dot, name, program, ×; middle-click closes),
  then the online / not-online counts. Tabs prefer a fixed width (~180 px) and shrink together when the bar is
  full (program name and inactive close buttons hide first; names end in "…"). Drag a device tab out of the
- window to open it in a new window, or onto another Corral window to merge it there (shell reconnects in the
- new place). Only the first window has the home tab; windows opened by dragging a tab out or popping a file
- viewer are without home (closing their last tab closes the window). The file viewer dialog's pop-out button
- opens that file as a file tab in a new window (file icon; not dragged between windows). While dragging a
- device tab, a floating chip follows the cursor ("new window" / "merge" / "cancel") and the merge target's
- title bar is highlighted. Clicking a card opens its tab; Ctrl+Tab / Ctrl+Shift+Tab cycle through home,
- devices and file tabs. Several terminals stay open at once.
+ window to open it in a new window, or onto another Corral window to merge it there (the live shell, terminal
+ buffer, file-browser folder and open file edits move with the tab). Only the first window has the home tab;
+ windows opened by dragging a tab out or popping a file viewer are without home (closing their last tab closes
+ the window). The file viewer dialog's pop-out button opens that file as a file tab in a new window (file icon).
+ File tabs drag like device tabs (merge or new window) and keep their loaded content and unsaved edits. While
+ dragging a device or file tab, a floating chip follows the cursor ("new window" / "merge" / "cancel") and the
+ merge target's title bar is highlighted. Clicking a card opens its tab; Ctrl+Tab / Ctrl+Shift+Tab cycle through
+ home, devices and file tabs. Several terminals stay open at once.
  - The menu lives in a left **sidebar shown only on the home tab**: Dashboard, then Programs, Checks, Actions
  (expert mode only) and Campaigns (with each campaign as an indented child) at the top; Settings and Lock at the bottom. Device tabs get the full window width. The home tab
  remembers its page (a hidden one falls back to Dashboard).
@@ -238,7 +239,9 @@ in `src/main/index.ts`.
  (folders recursively).
 - `FilePreview.tsx` — file viewer dialog (`files:read` → `readHead`); a pop-out button (top right, next to
   full screen) opens the file as a tab in a new window (no home tab; closing the last tab closes the window;
-  `files:popOut`). Text/code in Monaco (language by
+  `files:popOut`; drag the tab onto another window to merge, `tabs:dropFile` / `tabs:acceptFile`; the loaded
+  content and edits travel with the tab so it isn't re-fetched; a new window gets its file tabs via
+  `files:takeSeed` / `tabs:seedFiles`, kept until the window closes so React Strict Mode remounts still see them). Text/code in Monaco (language by))
  extension, `LANGUAGE_EXTENSIONS`: yaml, xml incl. ROS `.launch`/`.urdf`/`.xacro`, cpp incl. `.cu`, ini incl.
  systemd units, shell, powershell, go, rust, …; CSS/HTML language ids are avoided because their workers aren't
  bundled; JSON has its own worker), images as a blob URL (CSP `img-src blob:`) with W × H. An unknown type opens
@@ -491,6 +494,11 @@ password.
  - Terminal find highlights all matches with a count; word color rules + Ctrl+scroll font zoom; file browser
    delete (Dec 2026).
  - File viewer pop-out: open as a tab in a new window (Dec 2026).
+ - Dragging a device or file tab to another window keeps edits: live shell + terminal buffer, file-browser
+   folder, open preview drafts, and file-tab snapshots move with the tab (Dec 2026).
+ - Detached device-tab shell typing: park/adopt uses an epoch so a Strict Mode remount cannot leave the
+   sink as a no-op; OSC7 cwd setup finishes before the session is marked open so its `clear` cannot wipe
+   early input or a parked buffer (Dec 2026; selftest on 192.168.130.230 passed).
 
 ## Open items / ideas not done yet
 

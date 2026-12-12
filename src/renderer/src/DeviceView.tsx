@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useImperativeHandle, useRef, useState, type Ref } from 'react'
 import { actionParams } from '../../shared/actionTree'
 import { deviceCores, programOf } from '../../shared/checkTree'
 import { deviceActions, programActions } from '../../shared/functionTree'
@@ -10,6 +10,7 @@ import type {
   DeviceChecks,
   DeviceConfig,
   DeviceStatus,
+  DeviceTabPark,
   ExecResult
 } from '../../shared/types'
 import { ActionDialog } from './ActionsPage'
@@ -17,11 +18,15 @@ import { api, errorText, stateLabel } from './api'
 import CheckList, { summaryText } from './CheckList'
 import { CheckDialog } from './ChecksPage'
 import CustomActionDialog from './CustomActionDialog'
-import FileBrowser from './FileBrowser'
+import FileBrowser, { type FileBrowserHandle } from './FileBrowser'
 import { EditIcon, LeftPanelIcon, PlayIcon, RightPanelIcon, TerminalIcon } from './icons'
 import RunParamsDialog from './RunParamsDialog'
 import RunView from './RunView'
 import Terminal, { type TerminalHandle } from './Terminal'
+
+export interface DeviceViewHandle {
+  park(): DeviceTabPark
+}
 
 interface Props {
   device: DeviceConfig
@@ -35,6 +40,9 @@ interface Props {
   actionRun?: ActionRun
   /** Inactive tabs stay mounted but hidden, so their terminal sessions keep running. */
   active: boolean
+  /** Shell / files / preview restored after the tab was dragged here. */
+  restore?: DeviceTabPark | null
+  ref?: Ref<DeviceViewHandle>
 }
 
 const FILES_KEY = 'jm.deviceFiles'
@@ -153,11 +161,27 @@ interface LogEntry {
 }
 
 export default function DeviceView(props: Props): React.JSX.Element {
-  const { device, status, buttons, config, statuses, onSave, checkResults, actionRun, active } = props
+  const { device, status, buttons, config, statuses, onSave, checkResults, actionRun, active, restore, ref } = props
   const source = config
   const expert = config.expertMode
   const terminal = useRef<TerminalHandle>(null)
-  const [termCwd, setTermCwd] = useState<string | null>(null)
+  const files = useRef<FileBrowserHandle>(null)
+  /** Keep the first park only — later parent re-renders must not retrigger shell/file restore. */
+  const park = useRef(restore)
+  if (restore && !park.current) park.current = restore
+  const [termCwd, setTermCwd] = useState<string | null>(() => park.current?.filesPath ?? null)
+
+  useImperativeHandle(ref, () => ({
+    park() {
+      const shell = terminal.current?.park() ?? { terminalBuffer: '' }
+      const browser = files.current?.park() ?? {}
+      return {
+        deviceId: device.id,
+        ...shell,
+        ...browser
+      }
+    }
+  }))
   const program = programOf(source, device)
   const actions = deviceActions(source, device)
   const busy = actionRun?.state === 'running'
@@ -269,17 +293,26 @@ export default function DeviceView(props: Props): React.JSX.Element {
         }
       >
         <FileBrowser
+          ref={files}
           deviceId={device.id}
           online={online}
           hidden={!showFiles}
           terminalCwd={termCwd}
+          restore={park.current}
           onCd={(p) => {
             setTermCwd(p)
             if (!terminal.current?.run(`cd ${shellQuote(p)}`)) alert('No terminal session is open.')
           }}
         />
         {showFiles && <Splitter side="left" min={MIN_FILES} onResize={setFilesWidth} onDone={saveFilesWidth} />}
-        <Terminal ref={terminal} deviceId={device.id} online={online} active={active} onCwd={setTermCwd} />
+        <Terminal
+          ref={terminal}
+          deviceId={device.id}
+          online={online}
+          active={active}
+          onCwd={setTermCwd}
+          restore={park.current}
+        />
         {showPanel && <Splitter side="right" min={MIN_PANEL} onResize={setPanelWidth} onDone={savePanelWidth} />}
 
         <aside className="side" hidden={!showPanel}>

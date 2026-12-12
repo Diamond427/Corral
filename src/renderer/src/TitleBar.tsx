@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import type { ConnState } from '../../shared/types'
+import type { ConnState, DeviceTabPark, FileTab } from '../../shared/types'
 import { api } from './api'
 import { AppIcon, CloseIcon, FileIcon } from './icons'
 
@@ -9,8 +9,9 @@ export interface TitleTab {
   program?: string
   host: string
   state: ConnState
-  /** File tabs are popped-out viewers; they don't drag between windows. */
   kind?: 'device' | 'file'
+  /** Present when `kind` is `file` — needed to merge / detach the tab. */
+  file?: FileTab
 }
 
 type DropHint = 'stay' | 'merge' | 'detach'
@@ -28,6 +29,10 @@ interface Props {
   onClose?: (id: string) => void
   /** Remove the tab after it was moved to another window or detached into a new one. */
   onDetach?: (id: string) => void
+  /** Snapshot device-tab state (shell, files, preview) right before the drop. */
+  onParkDevice?: (deviceId: string) => DeviceTabPark | undefined
+  /** Fresh FileTab (with live editor snapshot) right before the drop. */
+  onParkFile?: (fileId: string) => FileTab | undefined
 }
 
 const DRAG_PX = 8
@@ -48,7 +53,9 @@ export default function TitleBar({
   onHome,
   onSelect,
   onClose,
-  onDetach
+  onDetach,
+  onParkDevice,
+  onParkFile
 }: Props): React.JSX.Element {
   const locked = tabs === undefined
   const [draggingId, setDraggingId] = useState<string | null>(null)
@@ -68,19 +75,22 @@ export default function TitleBar({
     void api.endDeviceTabDrag()
   }
 
-  const endDrag = async (id: string, moved: boolean): Promise<void> => {
+  const endDrag = async (tab: TitleTab, moved: boolean): Promise<void> => {
     setDraggingId(null)
     setGhost(null)
     setHint('stay')
     drag.current = null
     if (!moved) {
       void api.endDeviceTabDrag()
-      onSelect?.(id)
+      onSelect?.(tab.id)
       return
     }
     try {
-      const result = await api.dropDeviceTab(id)
-      if (result === 'moved' || result === 'detached') onDetach?.(id)
+      const result =
+        tab.kind === 'file'
+          ? await api.dropFileTab(onParkFile?.(tab.id) ?? tab.file!)
+          : await api.dropDeviceTab(tab.id, onParkDevice?.(tab.id))
+      if (result === 'moved' || result === 'detached') onDetach?.(tab.id)
       else void api.endDeviceTabDrag()
     } catch (err) {
       void api.endDeviceTabDrag()
@@ -115,59 +125,42 @@ export default function TitleBar({
               className={`device-tab ${file ? 'file-tab' : ''} ${t.id === activeTab ? 'active' : ''} ${draggingId === t.id ? 'dragging' : ''}`}
               title={
                 file
-                  ? `${t.name}\n${t.host}${t.program ? `\n${t.program}` : ''}`
+                  ? `${t.name}\n${t.host}${t.program ? `\n${t.program}` : ''}\nDrag onto another Corral window to merge, or out to a new window`
                   : `${t.name} · ${t.program ?? 'No program'} · ${t.host}\nDrag out to a new window, or onto another Corral window`
               }
               onMouseDown={(e) => e.button === 1 && e.preventDefault()}
               onMouseUp={(e) => e.button === 1 && onClose?.(t.id)}
-              onClick={file ? () => onSelect?.(t.id) : undefined}
-              onPointerDown={
-                file
-                  ? undefined
-                  : (e) => {
-                      if (e.button !== 0) return
-                      e.currentTarget.setPointerCapture(e.pointerId)
-                      drag.current = { id: t.id, x: e.clientX, y: e.clientY, moved: false }
-                    }
-              }
-              onPointerMove={
-                file
-                  ? undefined
-                  : (e) => {
-                      const d = drag.current
-                      if (!d || d.id !== t.id) return
-                      if (!d.moved && (Math.abs(e.clientX - d.x) > DRAG_PX || Math.abs(e.clientY - d.y) > DRAG_PX)) {
-                        d.moved = true
-                        setDraggingId(t.id)
-                      }
-                      if (d.moved) {
-                        setGhost({ x: e.clientX, y: e.clientY })
-                        const now = Date.now()
-                        if (now - previewAt.current > 40) {
-                          previewAt.current = now
-                          void api.previewDeviceTabDrop().then(setHint)
-                        }
-                      }
-                    }
-              }
-              onPointerUp={
-                file
-                  ? undefined
-                  : (e) => {
-                      if (e.button !== 0) return
-                      const d = drag.current
-                      if (!d || d.id !== t.id) return
-                      void endDrag(t.id, d.moved)
-                    }
-              }
-              onPointerCancel={file ? undefined : clearDrag}
-              onLostPointerCapture={
-                file
-                  ? undefined
-                  : () => {
-                      if (drag.current?.id === t.id) clearDrag()
-                    }
-              }
+              onPointerDown={(e) => {
+                if (e.button !== 0) return
+                e.currentTarget.setPointerCapture(e.pointerId)
+                drag.current = { id: t.id, x: e.clientX, y: e.clientY, moved: false }
+              }}
+              onPointerMove={(e) => {
+                const d = drag.current
+                if (!d || d.id !== t.id) return
+                if (!d.moved && (Math.abs(e.clientX - d.x) > DRAG_PX || Math.abs(e.clientY - d.y) > DRAG_PX)) {
+                  d.moved = true
+                  setDraggingId(t.id)
+                }
+                if (d.moved) {
+                  setGhost({ x: e.clientX, y: e.clientY })
+                  const now = Date.now()
+                  if (now - previewAt.current > 40) {
+                    previewAt.current = now
+                    void api.previewDeviceTabDrop().then(setHint)
+                  }
+                }
+              }}
+              onPointerUp={(e) => {
+                if (e.button !== 0) return
+                const d = drag.current
+                if (!d || d.id !== t.id) return
+                void endDrag(t, d.moved)
+              }}
+              onPointerCancel={clearDrag}
+              onLostPointerCapture={() => {
+                if (drag.current?.id === t.id) clearDrag()
+              }}
             >
               {file ? <FileIcon size={14} /> : <span className={`dot ${t.state}`} />}
               <span className="device-tab-name">{t.name}</span>
@@ -205,7 +198,7 @@ export default function TitleBar({
           aria-hidden
         >
           <div className="tab-drag-ghost-tab">
-            <span className={`dot ${dragging.state}`} />
+            {dragging.kind === 'file' ? <FileIcon size={14} /> : <span className={`dot ${dragging.state}`} />}
             <span className="tab-drag-ghost-name">{dragging.name}</span>
             {dragging.program && <span className="muted small">{dragging.program}</span>}
           </div>

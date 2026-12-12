@@ -395,6 +395,32 @@ export interface RemoteFileHead {
   truncated: boolean
 }
 
+/**
+ * Loaded file-viewer content carried when a file tab moves between windows, so the destination
+ * doesn't re-fetch (and keeps unsaved edits). Image bytes travel as Uint8Array over IPC.
+ */
+export type FileTabSnapshot =
+  | { kind: 'unknown' }
+  | { kind: 'error'; message: string }
+  | { kind: 'binary' }
+  | {
+      kind: 'text'
+      text: string
+      draft: string
+      truncated: boolean
+      mtime: number
+      crlf: boolean
+      bom: boolean
+      readOnly?: string
+    }
+  | {
+      kind: 'image'
+      data: Uint8Array
+      mime: string
+      width?: number
+      height?: number
+    }
+
 /** A file opened as its own window tab (popped out of the file viewer dialog). */
 export interface FileTab {
   id: string
@@ -402,6 +428,28 @@ export interface FileTab {
   path: string
   name: string
   size: number
+  /** Present after the viewer has loaded (or when moved from another window). */
+  snapshot?: FileTabSnapshot
+  /** Bumped when the tab is moved so the viewer remounts with the new snapshot. */
+  epoch?: number
+}
+
+/** Device-tab UI/shell state carried when the tab is dragged to another window. */
+export interface DeviceTabPark {
+  deviceId: string
+  /** Live SSH shell to adopt in the destination (not closed on the source). */
+  shellSessionId?: string
+  /** xterm scrollback + screen, painted before live output resumes. */
+  terminalBuffer?: string
+  /** File browser folder. */
+  filesPath?: string
+  /** Open file-viewer dialog on the device tab, including unsaved edits. */
+  preview?: {
+    path: string
+    name: string
+    size: number
+    snapshot?: FileTabSnapshot
+  }
 }
 
 /** Fake devices served by the app itself (developer mode), on 127.0.0.N. */
@@ -459,15 +507,42 @@ export interface AppApi {
    * End of a device-tab drag: `stay` if released over this window, `moved` if another window took it,
    * `detached` if a new window was opened for it (that window has no home tab).
    */
-  dropDeviceTab(deviceId: string): Promise<'stay' | 'moved' | 'detached'>
+  dropDeviceTab(deviceId: string, park?: DeviceTabPark): Promise<'stay' | 'moved' | 'detached'>
+  /**
+   * End of a file-tab drag: same outcomes as `dropDeviceTab`. The receiving window gets the full
+   * `FileTab` (merge) or a new window is opened with that file tab (detach).
+   */
+  dropFileTab(file: FileTab): Promise<'stay' | 'moved' | 'detached'>
   /** Clears the merge highlight on other windows (cancel or end of drag). */
   endDeviceTabDrag(): Promise<void>
-  /** Another window dropped a device tab onto this one. */
-  onAcceptDeviceTab(cb: (deviceId: string) => void): () => void
+  /** Another window dropped a device tab onto this one (optional parked UI/shell state). */
+  onAcceptDeviceTab(cb: (deviceId: string, park?: DeviceTabPark) => void): () => void
+  /** Another window dropped a file tab onto this one. */
+  onAcceptFileTab(cb: (file: FileTab) => void): () => void
   /** True while another window is dragging a tab over this one (merge target). */
   onTabHighlight(cb: (on: boolean) => void): () => void
   /** Opens the file as a tab in a new window (no home tab). */
   popOutFile(file: Omit<FileTab, 'id'>): Promise<void>
+  /** Consumes the file tabs staged for a window opened with `#fileSeed=` (includes snapshots). */
+  takeFileSeed(token: string): Promise<FileTab[] | null>
+  /** Main pushes file tabs after load when a window was opened with a file seed. */
+  onSeedFiles(cb: (files: FileTab[], activeFile: string | null) => void): () => void
+  /** Parked device-tab state for a window opened by dragging a device tab out. */
+  takeDevicePark(deviceId: string): Promise<DeviceTabPark | null>
+  /** Main pushes parked device state after load (and on merge). */
+  onDevicePark(cb: (park: DeviceTabPark) => void): () => void
+  /**
+   * Keep a shell open without a window: call before the source tab unmounts when moving.
+   * Returns false if the session is gone.
+   */
+  /** Park a shell for a tab move. Pass `epoch` from the last adopt so a stale Strict Mode park is ignored. */
+  parkShell(sessionId: string, epoch?: number): Promise<boolean>
+  /** Adopt a parked shell; returns the new epoch (>0) or 0 if the session is gone. */
+  adoptShell(sessionId: string, cols: number, rows: number): Promise<number>
+  /** Whether a shell session is still alive (including parked). */
+  hasShell(sessionId: string): Promise<boolean>
+  /** End a shell that is still parked after a failed/aborted tab move remount. */
+  closeParkedShell(sessionId: string): Promise<boolean>
   getStatuses(): Promise<DeviceStatus[]>
   onStatus(cb: (status: DeviceStatus) => void): () => void
   exec(deviceId: string, command: string, sudo?: boolean): Promise<ExecResult>
@@ -519,7 +594,7 @@ export interface AppApi {
   openShell(deviceId: string, cols: number, rows: number): Promise<string>
   writeShell(sessionId: string, data: string): void
   resizeShell(sessionId: string, cols: number, rows: number): void
-  closeShell(sessionId: string): void
+  closeShell(sessionId: string): Promise<boolean>
   onShellData(cb: (sessionId: string, data: string) => void): () => void
   onShellExit(cb: (sessionId: string, reason: string) => void): () => void
   /** Rejects if an action is already running on that device. */

@@ -3,6 +3,11 @@ import type { DeviceStatus, AppApi } from '../../shared/types'
 declare global {
   interface Window {
     api: AppApi
+    jmSelftest?: boolean
+    /** Selftest-only: collect live tab state the way a drag does. */
+    __corralParkDevice?(deviceId: string): import('../../shared/types').DeviceTabPark | undefined
+    __corralParkFile?(fileId: string): import('../../shared/types').FileTab | undefined
+    __corralSetPreviewDraft?(text: string): void
   }
 }
 

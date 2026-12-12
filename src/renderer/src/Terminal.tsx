@@ -20,6 +20,8 @@ import {
 export interface TerminalHandle {
   /** Types a command into the shell and presses Enter. Returns false if no session is open. */
   run(command: string): boolean
+  /** Snapshot for moving the tab: live session id + buffer text. Parks the shell so unmount won't close it. */
+  park(): { shellSessionId?: string; terminalBuffer: string }
 }
 
 interface Props {
@@ -28,6 +30,8 @@ interface Props {
   active: boolean
   /** Fired when the shell reports its working directory (OSC 7). */
   onCwd?: (path: string) => void
+  /** Restore a parked shell/buffer after the tab was dragged here. */
+  restore?: { shellSessionId?: string; terminalBuffer?: string } | null
   ref?: Ref<TerminalHandle>
 }
 
@@ -74,12 +78,14 @@ function newId(): string {
   return `h${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`
 }
 
-export default function Terminal({ deviceId, online, active, onCwd, ref }: Props): React.JSX.Element {
+export default function Terminal({ deviceId, online, active, onCwd, restore, ref }: Props): React.JSX.Element {
   const containerRef = useRef<HTMLDivElement>(null)
   const termRef = useRef<XTerm | null>(null)
   const fitRef = useRef<FitAddon | null>(null)
   const searchRef = useRef<SearchAddon | null>(null)
   const sessionRef = useRef<string | null>(null)
+  const restoreRef = useRef(restore)
+  restoreRef.current = restore
   const onCwdRef = useRef(onCwd)
   onCwdRef.current = onCwd
   const highlighter = useRef(new StreamHighlighter())
@@ -105,6 +111,17 @@ export default function Terminal({ deviceId, online, active, onCwd, ref }: Props
       api.writeShell(sid, command + '\r')
       termRef.current?.focus()
       return true
+    },
+    park() {
+      const term = termRef.current
+      // Prefer the rendered rows (same source the UI shows). The buffer API can lag or
+      // disagree with the DOM right after writes, which used to park an empty prompt only.
+      const fromBuf = term ? bufferText(term) : ''
+      const rows = term?.element?.querySelector('.xterm-rows')
+      const fromDom = (rows?.textContent ?? '').replace(/\u00a0/g, ' ').replace(/\s+$/, '')
+      const buffer = fromDom.length >= fromBuf.length ? fromDom : fromBuf
+      const sid = sessionRef.current
+      return { shellSessionId: sid ?? undefined, terminalBuffer: buffer }
     }
   }))
 
@@ -289,31 +306,85 @@ export default function Terminal({ deviceId, online, active, onCwd, ref }: Props
     if (!online) return
     const term = termRef.current!
     let cancelled = false
+    /** Session taken over from another window — Strict Mode remount must re-park, not kill. */
+    let adoptedSid: string | null = null
+    /** Epoch returned by adopt; park must pass it so a late cleanup cannot noop the remount's sink. */
+    let adoptedEpoch = 0
+    /** Shell id while OSC7 setup runs (before sessionRef is published). */
+    let openingSid: string | null = null
     setSession({ kind: 'opening' })
     fitRef.current?.fit()
-    api
-      .openShell(deviceId, term.cols, term.rows)
-      .then((sid) => {
-        if (cancelled) return api.closeShell(sid)
-        sessionRef.current = sid
-        setSession({ kind: 'open' })
-        // Wait for the login banner so the setup isn't concatenated with the next typed command.
-        setTimeout(() => {
-          if (sessionRef.current === sid) api.writeShell(sid, OSC7_SETUP + '\r')
-        }, 400)
-        term.focus()
-      })
-      .catch((err: Error) => {
-        if (cancelled) return
-        term.write(`\r\n\x1b[31m[Could not open shell: ${err.message}]\x1b[0m\r\n`)
-        setSession({ kind: 'closed', reason: 'Open failed' })
-      })
+    const parked = restoreRef.current
+    const start = async (): Promise<void> => {
+      if (parked?.shellSessionId) {
+        // Retry adopt: Strict Mode / slow window load can race the park handoff.
+        let epoch = 0
+        for (let i = 0; i < 8 && !cancelled; i++) {
+          epoch = await api.adoptShell(parked.shellSessionId, term.cols, term.rows)
+          if (epoch) break
+          const still = await api.hasShell(parked.shellSessionId)
+          if (!still) break
+          await new Promise((r) => setTimeout(r, 50 * (i + 1)))
+        }
+        if (cancelled) {
+          if (epoch) void api.parkShell(parked.shellSessionId, epoch)
+          return
+        }
+        if (epoch) {
+          if (parked.terminalBuffer) {
+            term.reset()
+            term.write(parked.terminalBuffer.replace(/\n/g, '\r\n') + '\r\n')
+          }
+          adoptedSid = parked.shellSessionId
+          adoptedEpoch = epoch
+          sessionRef.current = parked.shellSessionId
+          setSession({ kind: 'open' })
+          term.focus()
+          return
+        }
+      }
+      const sid = await api.openShell(deviceId, term.cols, term.rows)
+      if (cancelled) {
+        void api.closeShell(sid)
+        return
+      }
+      openingSid = sid
+      // Inject cwd tracking after the login banner, then clear so the injection isn't visible.
+      // sessionRef stays unset until that finishes — otherwise a fast first command (or tab park)
+      // can land before `clear` and get wiped from the buffer.
+      await new Promise((r) => setTimeout(r, 400))
+      if (cancelled) {
+        void api.closeShell(sid)
+        return
+      }
+      api.writeShell(sid, OSC7_SETUP + '\r')
+      await new Promise((r) => setTimeout(r, 350))
+      if (cancelled) {
+        void api.closeShell(sid)
+        return
+      }
+      sessionRef.current = sid
+      openingSid = null
+      setSession({ kind: 'open' })
+      term.focus()
+    }
+    void start().catch((err: Error) => {
+      if (cancelled) return
+      term.write(`\r\n\x1b[31m[Could not open shell: ${err.message}]\x1b[0m\r\n`)
+      setSession({ kind: 'closed', reason: 'Open failed' })
+    })
     return () => {
       cancelled = true
-      if (sessionRef.current) {
-        api.closeShell(sessionRef.current)
-        sessionRef.current = null
+      const sid = sessionRef.current ?? openingSid
+      sessionRef.current = null
+      openingSid = null
+      if (!sid) return
+      if (adoptedSid === sid) {
+        // Park for Strict Mode remount. Epoch guards against a late park after remount adopt.
+        void api.parkShell(sid, adoptedEpoch)
+        return
       }
+      void api.closeShell(sid)
     }
   }, [deviceId, online, attempt])
 

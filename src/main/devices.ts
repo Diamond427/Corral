@@ -35,6 +35,13 @@ interface ShellSession {
   stream: ClientChannel
   sink: ShellSink
   closed: boolean
+  /** Tab is moving between windows: don't close with the old window's shells. */
+  parked?: boolean
+  /**
+   * Bumped on every adopt (and when first opened). A park call must pass the epoch it observed;
+   * a stale park from a Strict Mode cleanup that lost the race to a remount adopt is ignored.
+   */
+  epoch: number
 }
 
 const failed = (error: string, started = Date.now()): ExecResult => ({
@@ -399,38 +406,115 @@ export class DeviceManager {
     if (!conn) throw new Error('Unknown device')
     const stream = await conn.openShell(cols, rows)
     const id = randomUUID()
-    const session: ShellSession = { deviceId, stream, sink, closed: false }
+    const session: ShellSession = { deviceId, stream, sink, closed: false, epoch: 1 }
     this.shells.set(id, session)
     const decoder = new TextDecoder('utf-8')
-    const forward = (d: Buffer): void => sink.onData(decoder.decode(d, { stream: true }))
+    // Read `session.sink` each time so park/adopt can retarget output to a new window.
+    const forward = (d: Buffer): void => {
+      if (session.closed) return
+      session.sink.onData(decoder.decode(d, { stream: true }))
+    }
     stream.on('data', forward)
     stream.stderr.on('data', forward)
     stream.on('close', () => this.finishShell(id, 'Session closed'))
     return id
   }
 
-  writeShell(sessionId: string, data: string): void {
-    this.shells.get(sessionId)?.stream.write(data)
+  writeShell(sessionId: string, data: string): boolean {
+    const s = this.shells.get(sessionId)
+    if (!s || s.closed) return false
+    return s.stream.write(data)
   }
 
   resizeShell(sessionId: string, cols: number, rows: number): void {
     this.shells.get(sessionId)?.stream.setWindow(rows, cols, 0, 0)
   }
 
-  closeShell(sessionId: string): void {
+  /**
+   * Close a shell. `from` is the window asking to close (renderer unmount).
+   * Ignored while parked for a tab move, or when another window has already adopted it.
+   */
+  closeShell(sessionId: string, from?: { owner?: unknown }): boolean {
     const s = this.shells.get(sessionId)
-    if (!s) return
+    if (!s) return false
+    if (s.parked) return false
+    const owner = (s.sink as { owner?: unknown }).owner
+    if (from?.owner && owner && owner !== from.owner) return false
     s.closed = true
     this.shells.delete(sessionId)
-    s.stream.close()
+    // Tell the UI before tearing the stream down (stream 'close' won't find this session).
+    try {
+      s.sink.onExit('Session closed')
+    } catch {
+      /* ignore */
+    }
+    try {
+      s.stream.close()
+    } catch {
+      /* ignore */
+    }
+    return true
+  }
+
+  /**
+   * Hold the remote shell while its tab moves; output is dropped until `adoptShell`.
+   * Pass `epoch` from the last successful adopt/open so a late Strict Mode park cannot
+   * clobber a remount that already re-adopted (that was dropping all typed echo).
+   */
+  parkShell(sessionId: string, epoch?: number): boolean {
+    const s = this.shells.get(sessionId)
+    if (!s || s.closed) return false
+    if (epoch !== undefined && s.epoch !== epoch) return false
+    s.parked = true
+    s.sink = { onData: () => undefined, onExit: () => undefined }
+    return true
+  }
+
+  /** Point a parked (or still-owned) shell at a new window. Returns the new epoch, or 0. */
+  adoptShell(sessionId: string, sink: ShellSink): number {
+    const s = this.shells.get(sessionId)
+    if (!s || s.closed) return 0
+    s.parked = false
+    s.epoch += 1
+    s.sink = sink
+    return s.epoch
+  }
+
+  /** True when the session exists and is not marked closed (may be parked). */
+  hasShell(sessionId: string): boolean {
+    const s = this.shells.get(sessionId)
+    return !!s && !s.closed
+  }
+
+  /** Drop a shell that is still parked (Strict Mode remount never came back). */
+  closeParkedShell(sessionId: string): boolean {
+    const s = this.shells.get(sessionId)
+    if (!s || s.closed || !s.parked) return false
+    s.parked = false
+    s.closed = true
+    this.shells.delete(sessionId)
+    try {
+      s.stream.close()
+    } catch {
+      /* ignore */
+    }
+    return true
   }
 
   closeShellsWhere(pred: (sink: ShellSink) => boolean): void {
-    for (const [id, s] of this.shells) if (pred(s.sink)) this.closeShell(id)
+    for (const [id, s] of this.shells) {
+      if (s.parked) continue
+      if (pred(s.sink)) this.closeShell(id)
+    }
   }
 
   stopAll(): void {
-    for (const id of [...this.shells.keys()]) this.closeShell(id)
+    for (const id of [...this.shells.keys()]) {
+      const s = this.shells.get(id)
+      if (!s) continue
+      s.parked = false
+      this.closeShell(id)
+    }
     for (const conn of this.devices.values()) conn.stop()
     this.devices.clear()
   }
@@ -443,6 +527,7 @@ export class DeviceManager {
     const s = this.shells.get(id)
     if (!s || s.closed) return
     s.closed = true
+    s.parked = false
     this.shells.delete(id)
     s.sink.onExit(reason)
   }

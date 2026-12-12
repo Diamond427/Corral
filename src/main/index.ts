@@ -21,6 +21,7 @@ import type {
   CampaignCells,
   CoreCheck,
   DeviceStatus,
+  DeviceTabPark,
   FileTab,
   JsFunction,
   MockStatus,
@@ -98,6 +99,8 @@ type WindowSeed = {
   /** File viewer tabs (each is a full-window FilePreview). */
   files?: FileTab[]
   activeFile?: string | null
+  /** Parked device UI/shell for tabs opened by drag-out. */
+  deviceParks?: DeviceTabPark[]
   /** False for windows opened by dragging a tab out: no home tab (only one home across the app). */
   home?: boolean
   x?: number
@@ -107,6 +110,13 @@ type WindowSeed = {
 }
 
 const fileTabId = (deviceId: string, filePath: string): string => `file:${deviceId}:${filePath}`
+
+/** File tabs (with snapshots) waiting for the new window's renderer to call `files:takeSeed`. */
+const pendingFileSeeds = new Map<string, { files: FileTab[]; activeFile: string | null }>()
+const pendingFileSeedsByContents = new WeakMap<WebContents, { files: FileTab[]; activeFile: string | null }>()
+/** Device parks waiting for the destination window (by device id, and by webContents for new windows). */
+const pendingDeviceParks = new Map<string, DeviceTabPark>()
+const pendingDeviceParksByContents = new WeakMap<WebContents, DeviceTabPark[]>()
 
 type TabDropKind = 'stay' | 'merge' | 'detach'
 
@@ -185,11 +195,37 @@ function createWindow(seed: WindowSeed = {}): BrowserWindow {
     parts.push(`tabs=${encodeURIComponent(seed.tabs.join(','))}`)
     parts.push(`active=${encodeURIComponent(seed.activeTab ?? seed.tabs[0] ?? '')}`)
   }
+  /** Snapshots stay in memory keyed by this window; hash only marks "expect file tabs". */
+  let fileSeedToken: string | undefined
   if (seed.files && seed.files.length > 0) {
-    parts.push(`files=${encodeURIComponent(JSON.stringify(seed.files))}`)
-    parts.push(`activeFile=${encodeURIComponent(seed.activeFile ?? seed.files[0]?.id ?? '')}`)
+    fileSeedToken = randomUUID()
+    const packed = {
+      files: seed.files.map((f) => ({ ...f, epoch: f.epoch ?? Date.now() })),
+      activeFile: seed.activeFile ?? seed.files[0]?.id ?? null
+    }
+    pendingFileSeeds.set(fileSeedToken, packed)
+    pendingFileSeedsByContents.set(contents, packed)
+    parts.push(`fileSeed=${fileSeedToken}`)
+    parts.push(`activeFile=${encodeURIComponent(packed.activeFile ?? '')}`)
   }
+  win.on('closed', () => {
+    if (fileSeedToken) pendingFileSeeds.delete(fileSeedToken)
+  })
   const hash = parts.length ? `#${parts.join('&')}` : ''
+  if (seed.deviceParks && seed.deviceParks.length > 0) {
+    pendingDeviceParksByContents.set(contents, seed.deviceParks)
+    for (const park of seed.deviceParks) pendingDeviceParks.set(park.deviceId, park)
+  }
+  if (fileSeedToken || (seed.deviceParks && seed.deviceParks.length > 0)) {
+    contents.once('did-finish-load', () => {
+      setTimeout(() => {
+        const packed = pendingFileSeedsByContents.get(contents) ?? (fileSeedToken ? pendingFileSeeds.get(fileSeedToken) : undefined)
+        if (packed) contents.send('tabs:seedFiles', packed.files, packed.activeFile)
+        const parks = pendingDeviceParksByContents.get(contents)
+        if (parks) for (const park of parks) contents.send('tabs:devicePark', park)
+      }, 150)
+    })
+  }
   if (process.env['ELECTRON_RENDERER_URL']) {
     void win.loadURL(`${process.env['ELECTRON_RENDERER_URL']}${hash}`)
   } else {
@@ -479,8 +515,29 @@ function registerIpc(): void {
   })
   ipcMain.handle('tabs:dragEnd', () => setMergeHighlight(null))
 
+  const asFileTab = (file: FileTab | { id?: string; deviceId?: string; path?: string; name?: string; size?: number; snapshot?: FileTab['snapshot']; epoch?: number }): FileTab | null => {
+    if (!file || typeof file.deviceId !== 'string' || typeof file.path !== 'string' || typeof file.name !== 'string') return null
+    return {
+      id: typeof file.id === 'string' ? file.id : fileTabId(file.deviceId, file.path),
+      deviceId: file.deviceId,
+      path: file.path,
+      name: file.name,
+      size: typeof file.size === 'number' ? file.size : 0,
+      ...(file.snapshot ? { snapshot: file.snapshot } : {}),
+      epoch: typeof file.epoch === 'number' ? file.epoch : Date.now()
+    }
+  }
+
+  ipcMain.handle('files:takeSeed', (e, token: string): FileTab[] | null => {
+    // Keep the seed until the window closes — React Strict Mode remounts and takes twice.
+    const fromContents = pendingFileSeedsByContents.get(e.sender)
+    if (fromContents) return fromContents.files
+    if (typeof token !== 'string' || !token) return null
+    return pendingFileSeeds.get(token)?.files ?? null
+  })
+
   /** Drop a dragged device tab: merge into another window under the cursor, or open a new one (no home tab). */
-  ipcMain.handle('tabs:drop', (e, deviceId: string): 'stay' | 'moved' | 'detached' => {
+  ipcMain.handle('tabs:drop', (e, deviceId: string, park?: DeviceTabPark): 'stay' | 'moved' | 'detached' => {
     requireUnlocked()
     setMergeHighlight(null)
     const source = windowOf(e)
@@ -488,8 +545,17 @@ function registerIpc(): void {
     const { kind, target } = dropKind(source)
     if (kind === 'stay') return 'stay'
 
+    const packed: DeviceTabPark | undefined =
+      park && park.deviceId === deviceId
+        ? park
+        : park
+          ? { ...park, deviceId }
+          : undefined
+    if (packed?.shellSessionId) manager.parkShell(packed.shellSessionId)
+
     if (kind === 'merge' && target) {
-      target.webContents.send('tabs:accept', deviceId)
+      if (packed) pendingDeviceParks.set(deviceId, packed)
+      target.webContents.send('tabs:accept', deviceId, packed)
       if (target.isMinimized()) target.restore()
       target.focus()
       return 'moved'
@@ -503,25 +569,77 @@ function registerIpc(): void {
     const height = from.height
     const x = Math.min(Math.max(work.x, point.x - 120), work.x + work.width - Math.min(width, 400))
     const y = Math.min(Math.max(work.y, point.y - 20), work.y + work.height - Math.min(height, 300))
-    createWindow({ tabs: [deviceId], activeTab: deviceId, home: false, x, y, width, height }).focus()
+    createWindow({
+      tabs: [deviceId],
+      activeTab: deviceId,
+      home: false,
+      deviceParks: packed ? [packed] : undefined,
+      x,
+      y,
+      width,
+      height
+    }).focus()
+    return 'detached'
+  })
+
+  ipcMain.handle('tabs:takeDevicePark', (e, deviceId: string): DeviceTabPark | null => {
+    if (typeof deviceId !== 'string' || !deviceId) return null
+    const fromContents = pendingDeviceParksByContents.get(e.sender)?.find((p) => p.deviceId === deviceId)
+    if (fromContents) return fromContents
+    const park = pendingDeviceParks.get(deviceId) ?? null
+    if (park) pendingDeviceParks.delete(deviceId)
+    return park
+  })
+
+  /** Drop a dragged file tab: merge into another window, or open a new one (no home tab). */
+  ipcMain.handle(
+    'tabs:dropFile',
+    (
+      e,
+      raw: {
+        id?: string
+        deviceId?: string
+        path?: string
+        name?: string
+        size?: number
+        snapshot?: FileTab['snapshot']
+        epoch?: number
+      }
+    ): 'stay' | 'moved' | 'detached' => {
+    requireUnlocked()
+    setMergeHighlight(null)
+    const source = windowOf(e)
+    const tab = asFileTab(raw)
+    if (!source || !tab) return 'stay'
+    const { kind, target } = dropKind(source)
+    if (kind === 'stay') return 'stay'
+
+    if (kind === 'merge' && target) {
+      target.webContents.send('tabs:acceptFile', tab)
+      if (target.isMinimized()) target.restore()
+      target.focus()
+      return 'moved'
+    }
+
+    const point = screen.getCursorScreenPoint()
+    const from = source.getBounds()
+    const display = screen.getDisplayNearestPoint(point)
+    const work = display.workArea
+    const width = from.width
+    const height = from.height
+    const x = Math.min(Math.max(work.x, point.x - 120), work.x + work.width - Math.min(width, 400))
+    const y = Math.min(Math.max(work.y, point.y - 20), work.y + work.height - Math.min(height, 300))
+    createWindow({ home: false, files: [tab], activeFile: tab.id, x, y, width, height }).focus()
     return 'detached'
   })
 
   /** Open a file viewer as a tab in a new window (no home tab). */
   ipcMain.handle('files:popOut', (e, file: { deviceId?: string; path?: string; name?: string; size?: number }) => {
     requireUnlocked()
-    if (!file || typeof file.deviceId !== 'string' || typeof file.path !== 'string' || typeof file.name !== 'string') {
-      throw new Error('Invalid file')
-    }
+    const tab = asFileTab(file)
+    if (!tab) throw new Error('Invalid file')
     const source = windowOf(e)
     const from = source?.getBounds() ?? { x: 80, y: 80, width: 1100, height: 800 }
-    const tab: FileTab = {
-      id: fileTabId(file.deviceId, file.path),
-      deviceId: file.deviceId,
-      path: file.path,
-      name: file.name,
-      size: typeof file.size === 'number' ? file.size : 0
-    }
     const display = screen.getDisplayNearestPoint({ x: from.x, y: from.y })
     const work = display.workArea
     const width = from.width
@@ -559,9 +677,24 @@ function registerIpc(): void {
     }
     return manager.openShell(id, cols, rows, sink).then((sid) => (sessionId = sid))
   })
+  ipcMain.handle('shell:park', (_e, sid: string, epoch?: number) => manager.parkShell(sid, epoch))
+  ipcMain.handle('shell:adopt', (e, sid: string, cols: number, rows: number) => {
+    const owner = e.sender
+    const sink: OwnedSink = {
+      owner,
+      onData: (data) => !owner.isDestroyed() && owner.send('shell:data', sid, data),
+      onExit: (reason) => !owner.isDestroyed() && owner.send('shell:exit', sid, reason)
+    }
+    const epoch = manager.adoptShell(sid, sink)
+    if (epoch) manager.resizeShell(sid, cols, rows)
+    return epoch
+  })
+  ipcMain.handle('shell:has', (_e, sid: string) => manager.hasShell(sid))
+  ipcMain.handle('shell:closeParked', (_e, sid: string) => manager.closeParkedShell(sid))
   ipcMain.on('shell:write', (_e, sid: string, data: string) => manager.writeShell(sid, data))
   ipcMain.on('shell:resize', (_e, sid: string, cols: number, rows: number) => manager.resizeShell(sid, cols, rows))
-  ipcMain.on('shell:close', (_e, sid: string) => manager.closeShell(sid))
+  // invoke (not send) so unmount can await and Strict Mode remount won't race a late close.
+  ipcMain.handle('shell:close', (e, sid: string) => manager.closeShell(sid, { owner: e.sender }))
 
   ipcMain.handle('app:openConfigFolder', () => shell.openPath(configDir()))
   ipcMain.handle('app:checksFilePath', () => checksFilePath())
