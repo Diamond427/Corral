@@ -31,6 +31,7 @@ import type {
 import { ActionRunner } from './actions'
 import { CampaignRunner } from './campaigns'
 import { CheckRunner } from './checks'
+import { catalogExportJson } from '../shared/catalogIo'
 import { getPublicConfig, loadConfig, saveConfig } from './config'
 import { DeviceManager, type ShellSink } from './devices'
 import { FunctionRunner } from './functions'
@@ -345,7 +346,7 @@ function registerIpc(): void {
 
   ipcMain.handle('config:save', (_e, request: AppConfig) => {
     requireUnlocked()
-    if (request.expertMode && !getPublicConfig().expertMode) {
+    if ((request.expertMode || request.developerMode) && !getPublicConfig().expertMode) {
       if (!expertGranted) throw new Error('Enter the master password to turn on expert mode.')
       expertGranted = false
     }
@@ -721,6 +722,31 @@ function registerIpc(): void {
       properties: [mode === 'file' ? 'openFile' : 'openDirectory', 'createDirectory']
     })
     return res.canceled ? null : res.filePaths[0]
+  })
+  ipcMain.handle('catalog:export', async (e) => {
+    requireUnlocked()
+    const win = BrowserWindow.fromWebContents(e.sender)
+    const options = {
+      title: 'Export programs, checks and actions',
+      defaultPath: 'corral-catalog.json',
+      filters: [{ name: 'JSON', extensions: ['json'] }]
+    }
+    const res = win ? await dialog.showSaveDialog(win, options) : await dialog.showSaveDialog(options)
+    if (res.canceled || !res.filePath) return null
+    const cfg = getPublicConfig()
+    fs.writeFileSync(res.filePath, catalogExportJson(cfg), 'utf-8')
+    return res.filePath
+  })
+  ipcMain.handle('catalog:read', async (e) => {
+    requireUnlocked()
+    const res = await openDialog(e, {
+      title: 'Import programs, checks and actions',
+      filters: [{ name: 'JSON', extensions: ['json'] }],
+      properties: ['openFile']
+    })
+    if (res.canceled || !res.filePaths[0]) return null
+    const file = res.filePaths[0]
+    return { name: path.basename(file), text: fs.readFileSync(file, 'utf-8') }
   })
 }
 

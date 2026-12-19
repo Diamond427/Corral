@@ -2683,3 +2683,47 @@ button.cell:hover:not(:disabled) {
 .cell.skipped {
   color: var(--muted);
 }
+
+.import-file {
+  margin: 4px 0 8px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.import-toolbar {
+  margin: 8px 0 4px;
+}
+.import-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.import-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: var(--control-h);
+  padding: 4px 8px;
+  border-radius: var(--radius);
+  cursor: pointer;
+}
+.import-row:hover {
+  background: var(--hover);
+}
+.import-row.present {
+  cursor: default;
+  opacity: 0.75;
+}
+.import-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.import-detail {
+  max-width: 40%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

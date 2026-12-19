@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState } from 'react'
+import { mergeImport, parseCatalogText, type ImportPick, type ParsedCatalog } from '../../shared/catalogIo'
 import { isMockHost, nameFromHost } from '../../shared/naming'
 import type { AppConfig, CustomButton, DeviceConfig, MockStatus } from '../../shared/types'
 import { api, errorText } from './api'
+import ImportCatalogDialog from './ImportCatalogDialog'
 import Modal from './Modal'
 import { Hint, VerboseContext } from './verbose'
 
@@ -14,7 +16,7 @@ export default function Settings({ config, onSave }: Props): React.JSX.Element {
   const [draft, setDraft] = useState<AppConfig>(config)
   const [saving, setSaving] = useState(false)
   const [message, setMessage] = useState<{ kind: 'ok' | 'error'; text: string } | null>(null)
-  const [askMaster, setAskMaster] = useState(false)
+  const [askMaster, setAskMaster] = useState<'expert' | 'developer' | null>(null)
   useEffect(() => setDraft(config), [config])
 
   const dirty = JSON.stringify(draft) !== JSON.stringify(config)
@@ -97,20 +99,25 @@ export default function Settings({ config, onSave }: Props): React.JSX.Element {
             <label>Mode</label>
             <div className="row">
               <select
-                value={draft.expertMode ? 'expert' : 'normal'}
+                value={draft.developerMode ? 'developer' : draft.expertMode ? 'expert' : 'normal'}
                 onChange={(e) => {
-                  const expertMode = e.target.value === 'expert'
-                  if (expertMode && !config.expertMode) setAskMaster(true)
-                  else setDraft((d) => ({ ...d, expertMode }))
+                  const mode = e.target.value as 'normal' | 'expert' | 'developer'
+                  if (mode !== 'normal' && !config.expertMode) {
+                    setAskMaster(mode)
+                    return
+                  }
+                  setDraft((d) => ({ ...d, expertMode: mode !== 'normal', developerMode: mode === 'developer' }))
                 }}
               >
                 <option value="normal">Normal</option>
                 <option value="expert">Expert</option>
+                <option value="developer">Developer</option>
               </select>
               <Hint>
                 <span className="muted small">
                   expert mode (asks for the master password) shows the Programs, Checks and Actions pages and lets you open
-                  a device's checks and actions for editing from its screen; normal mode only runs them
+                  a device's checks and actions for editing from its screen; developer mode is expert mode plus mock
+                  devices; normal mode only runs programs, checks and actions
                 </span>
               </Hint>
             </div>
@@ -139,18 +146,6 @@ export default function Settings({ config, onSave }: Props): React.JSX.Element {
                 </span>
               </Hint>
             </label>
-            <label>Developer mode</label>
-            <label className="inline">
-              <input
-                type="checkbox"
-                checked={draft.developerMode}
-                onChange={(e) => setDraft((d) => ({ ...d, developerMode: e.target.checked }))}
-              />
-              <Hint>
-                <span className="muted small">tools for trying the app without real devices (mock devices below); turning it off stops them and hides
-                  their devices (127.x.x.x) until it is on again</span>
-              </Hint>
-            </label>
           </div>
           <Hint>
             <p className="muted small">
@@ -161,6 +156,8 @@ export default function Settings({ config, onSave }: Props): React.JSX.Element {
             </p>
           </Hint>
         </section>
+
+        <CatalogIo config={config} dirty={dirty} onSave={onSave} />
 
         <section className="panel">
           <h3>Custom buttons</h3>
@@ -259,10 +256,12 @@ export default function Settings({ config, onSave }: Props): React.JSX.Element {
         <ChangeMasterPassword />
         {askMaster && (
           <MasterPrompt
-            onClose={() => setAskMaster(false)}
+            developer={askMaster === 'developer'}
+            onClose={() => setAskMaster(null)}
             onOk={() => {
-              setAskMaster(false)
-              setDraft((d) => ({ ...d, expertMode: true }))
+              const developer = askMaster === 'developer'
+              setAskMaster(null)
+              setDraft((d) => ({ ...d, expertMode: true, developerMode: developer }))
             }}
           />
         )}
@@ -272,6 +271,88 @@ export default function Settings({ config, onSave }: Props): React.JSX.Element {
 }
 
 const isMock = (d: DeviceConfig): boolean => isMockHost(d.host)
+
+/** Export / import programs, checks and actions as catalog JSON. */
+function CatalogIo({ config, dirty, onSave }: Props & { dirty: boolean }): React.JSX.Element {
+  const [busy, setBusy] = useState(false)
+  const [message, setMessage] = useState<{ kind: 'ok' | 'error'; text: string } | null>(null)
+  const [incoming, setIncoming] = useState<{ name: string; parsed: ParsedCatalog } | null>(null)
+
+  const exportAll = async (): Promise<void> => {
+    setBusy(true)
+    setMessage(null)
+    try {
+      const file = await api.exportCatalog()
+      if (file) setMessage({ kind: 'ok', text: `Exported to ${file}` })
+    } catch (err) {
+      setMessage({ kind: 'error', text: errorText(err) })
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const openImport = async (): Promise<void> => {
+    setBusy(true)
+    setMessage(null)
+    try {
+      const file = await api.readCatalogFile()
+      if (!file) return
+      setIncoming({ name: file.name, parsed: parseCatalogText(file.text) })
+    } catch (err) {
+      setMessage({ kind: 'error', text: errorText(err) })
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const applyImport = async (pick: ImportPick): Promise<void> => {
+    if (!incoming) return
+    const next = mergeImport(config, incoming.parsed.catalog, pick)
+    await onSave({ ...config, ...next })
+    const added =
+      next.programs.length -
+      config.programs.length +
+      (next.checks.length - config.checks.length) +
+      (next.actions.length - config.actions.length) +
+      (next.functions.length - config.functions.length)
+    setIncoming(null)
+    setMessage({ kind: 'ok', text: added ? `Imported ${added} item${added === 1 ? '' : 's'}.` : 'Nothing new to import.' })
+  }
+
+  return (
+    <section className="panel">
+      <h3>Programs, checks and actions</h3>
+      <Hint>
+        <p className="muted small">
+          Export writes every program, check and action (including custom actions) to a JSON file. Import opens that
+          file and lets you add all of them or only the ones you tick, without replacing what you already have.
+        </p>
+      </Hint>
+      <div className="row wrap">
+        <button disabled={busy || dirty} onClick={() => void exportAll()}>
+          Export…
+        </button>
+        <button disabled={busy || dirty} onClick={() => void openImport()}>
+          Import…
+        </button>
+        {dirty ? (
+          <span className="muted small">Save or revert the settings above first.</span>
+        ) : (
+          message && <span className={`small ${message.kind === 'ok' ? 'msg-ok' : 'msg-error'}`}>{message.text}</span>
+        )}
+      </div>
+      {incoming && (
+        <ImportCatalogDialog
+          fileName={incoming.name}
+          parsed={incoming.parsed}
+          existing={config}
+          onClose={() => setIncoming(null)}
+          onImport={applyImport}
+        />
+      )}
+    </section>
+  )
+}
 
 /** Developer mode: fake devices served by this app on 127.0.0.N, and adding them as devices. */
 function MockDevices({ config, dirty, onSave }: Props & { dirty: boolean }): React.JSX.Element {
@@ -414,8 +495,8 @@ function MockDevices({ config, dirty, onSave }: Props & { dirty: boolean }): Rea
   )
 }
 
-/** Expert mode is turned on only with the master password. */
-function MasterPrompt(props: { onOk(): void; onClose(): void }): React.JSX.Element {
+/** Expert or developer mode is turned on only with the master password. */
+function MasterPrompt(props: { developer?: boolean; onOk(): void; onClose(): void }): React.JSX.Element {
   const [master, setMaster] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
@@ -437,7 +518,7 @@ function MasterPrompt(props: { onOk(): void; onClose(): void }): React.JSX.Eleme
   return (
     <Modal
       className="compact"
-      title="Turn on expert mode"
+      title={props.developer ? 'Turn on developer mode' : 'Turn on expert mode'}
       onClose={props.onClose}
       foot={
         <>
@@ -470,7 +551,11 @@ function MasterPrompt(props: { onOk(): void; onClose(): void }): React.JSX.Eleme
         <button type="submit" hidden />
       </form>
       <Hint>
-        <p className="muted small">Expert mode can change programs, checks and actions, so it asks for the master password.</p>
+        <p className="muted small">
+          {props.developer
+            ? 'Developer mode includes expert mode, so it asks for the master password.'
+            : 'Expert mode can change programs, checks and actions, so it asks for the master password.'}
+        </p>
       </Hint>
     </Modal>
   )

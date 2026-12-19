@@ -119,6 +119,8 @@ const api: AppApi = {
   openConfigFolder: () => ipcRenderer.invoke('app:openConfigFolder'),
   pickKeyFile: () => ipcRenderer.invoke('app:pickKeyFile'),
   pickLocalPath: (mode) => ipcRenderer.invoke('app:pickLocalPath', mode),
+  exportCatalog: () => ipcRenderer.invoke('catalog:export'),
+  readCatalogFile: () => ipcRenderer.invoke('catalog:read'),
   checksFilePath: () => ipcRenderer.invoke('app:checksFilePath'),
   showChecksFile: () => ipcRenderer.invoke('app:showChecksFile')
 }

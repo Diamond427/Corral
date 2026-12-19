@@ -93,7 +93,7 @@ export default function Dashboard(props: Props): React.JSX.Element {
   return (
     <div className="dashboard">
       <div className="settings-bar">
-        <h2>Dashboard</h2>
+        <h2>Devices</h2>
         <div className="spacer" />
         <div className="toolbar">
           {config.programs.length > 0 && (

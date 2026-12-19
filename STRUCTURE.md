@@ -102,14 +102,14 @@ Not in git: `node_modules/`, `out/` (build output), `release/` (installers), and
 
 | File | Role |
 |---|---|
-| `Dashboard.tsx` | Device cards with status and check summary, filters, right-click menu, + button. |
+| `Dashboard.tsx` | Devices page: device cards with status and check summary, filters, right-click menu, + button. |
 | `CampaignsPage.tsx` | A campaign's tables of devices × checks / actions / text, with run, redo and fix buttons. |
 | `campaignState.ts` | Campaign list and selection hooks and summaries, shared by `App` (sidebar) and the page. |
 | `ProgramsPage.tsx` | Programs list and dialog (checks and actions offered per program). Expert mode. |
 | `ChecksPage.tsx` | Checks list and `CheckDialog` (all check types, fix action, Test and History tabs). Expert mode. |
 | `ActionsPage.tsx` | Actions and custom actions list, `ActionDialog` (steps, parameters, Test and History tabs). Expert mode. |
 | `CustomActionDialog.tsx` | Custom action dialog: General / Code / Test / History tabs, code reference. |
-| `Settings.tsx` | Defaults, poll interval, normal / expert mode (asks for the master password), verbose and developer mode, mock devices, custom buttons. |
+| `Settings.tsx` | Defaults, poll interval, normal / expert / developer mode (asks for the master password), verbose, mock devices, custom buttons. |
 
 ### Device tab
 

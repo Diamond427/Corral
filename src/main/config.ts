@@ -14,7 +14,7 @@ interface StoredConfig {
   pollIntervalMs: number
   verbose: boolean
   developerMode: boolean
-  /** Programs, checks and actions can be viewed and edited; normal mode only uses them. */
+  /** Programs, checks and actions can be viewed and edited; normal mode only uses them. Developer mode implies this. */
   expertMode: boolean
   /** Prefer faster SSH ciphers for shells and transfers (still encrypted). */
   fastSshCiphers: boolean
@@ -111,7 +111,8 @@ export function loadConfig(): void {
     verbose: raw.verbose === true,
     developerMode: raw.developerMode === true,
     // Settings saved before the mode existed were made by someone who edits programs: keep that.
-    expertMode: hasConfig ? raw.expertMode !== false : DEFAULT_CONFIG.expertMode,
+    // Developer mode includes expert mode.
+    expertMode: (hasConfig ? raw.expertMode !== false : DEFAULT_CONFIG.expertMode) || raw.developerMode === true,
     // Missing in older config.json → on (faster AES-GCM / ChaCha20).
     fastSshCiphers: raw.fastSshCiphers !== false,
     defaultUsername: raw.defaultUsername ?? DEFAULT_CONFIG.defaultUsername,
@@ -193,7 +194,7 @@ export function saveConfig(next: AppConfig): AppConfig {
     pollIntervalMs: Math.max(1000, Math.round(next.pollIntervalMs) || DEFAULT_CONFIG.pollIntervalMs),
     verbose: next.verbose === true,
     developerMode: next.developerMode === true,
-    expertMode: next.expertMode === true,
+    expertMode: next.expertMode === true || next.developerMode === true,
     fastSshCiphers: next.fastSshCiphers !== false,
     defaultUsername: next.defaultUsername.trim(),
     buttons: next.buttons,

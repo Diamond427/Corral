@@ -303,12 +303,11 @@ export default function CampaignsPage(props: {
 
   if (!campaign)
     return (
-      <div className="settings">
-        {head}
-        <div className="panel muted">
-          No campaigns yet. A campaign is a set of tables: a row for each device and a column for each check, action or
-          note, so you can run them device by device and see where each one stands.
-        </div>
+      <div className="empty">
+        <h2>No campaigns yet</h2>
+        <Hint>
+          <p>Press the + button to add your first campaign.</p>
+        </Hint>
         {dialogs}
         <Fab label="New campaign" onClick={() => setNaming({ kind: 'campaign', rename: false })} />
       </div>

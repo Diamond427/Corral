@@ -108,7 +108,7 @@ export default function TitleBar({
             role="tab"
             aria-selected={!locked && activeTab === null}
             className={`home-tab ${!locked && activeTab === null ? 'active' : ''} ${locked ? 'locked' : ''}`}
-            title={locked ? undefined : 'Dashboard, programs, checks, actions and settings'}
+            title={locked ? undefined : 'Devices, programs, checks, actions and settings'}
             onClick={onHome}
           >
             <AppIcon size={18} />

@@ -25,10 +25,11 @@ This file is the context for any AI agent or developer continuing the work. Keep
     of the title, or double-click the title bar); the choice is remembered in `localStorage` (`jm.dialogFullScreen`).
   - **Ctrl+S** in an add/edit dialog saves without closing (the button reads "Saving…" meanwhile; an add dialog
     becomes the edit dialog of what it saved). The Save button itself still saves and closes.
-  - **Expert / normal mode** (Settings → Mode): Programs, Checks and Actions pages exist only in expert mode;
-    normal mode just uses them. Expert mode also lets the device screen open its checks and actions for editing.
-    Turning expert mode on asks for the master password (`MasterPrompt` → `verifyMaster`); `config:save` refuses
-    the switch unless a right password was given since (one switch per password, reset on Lock).
+  - **Mode** (Settings → Mode): Normal, Expert, or Developer. Programs, Checks and Actions pages exist only in
+    expert and developer mode; normal mode just uses them. Expert and developer mode also let the device screen
+    open its checks and actions for editing. Developer mode is expert mode plus mock devices. Turning expert or
+    developer mode on from normal asks for the master password (`MasterPrompt` → `verifyMaster`); `config:save`
+    refuses the switch unless a right password was given since (one switch per password, reset on Lock).
   - **Mock devices (127.x.x.x) are hidden everywhere while developer mode is off** (not deleted): App passes pages
     a `view` config without them, and its `save` adds them back.
   - Right-click in the terminal copies the selection (and clears it); **Shift+right-click** opens a context menu
@@ -50,7 +51,8 @@ This file is the context for any AI agent or developer continuing the work. Keep
  below the title bar (`--titlebar-h`, 38 px, must equal `titleBarOverlay.height` in `index.ts`).
   - **Verbose mode** (Settings) shows instructions, examples and long placeholders; when off, hide them.
     Use `<Hint>` and `usePlaceholder()` from `src/renderer/src/verbose.tsx` for any explanatory text.
-  - Dashboard is status-only: device cards show name, program name, one line of check summary, a small red/green
+  - Empty Checks, Actions and Campaigns pages use the same centred empty state as Devices (`No … yet`, + button).
+  - Devices page is status-only: device cards show name, program name, one line of check summary, a small red/green
     dot top-right for connection status, and a right-click menu (Edit / Remove). No IP on the card. The program /
     group filters are remembered (`jm.dashboardProgram`, `jm.dashboardGroup`; a deleted one falls back to "All").
  - Device tabs are the first level of the window (Termius-style): the title bar holds a pinned **home tab** (app
@@ -65,9 +67,9 @@ This file is the context for any AI agent or developer continuing the work. Keep
  dragging a device or file tab, a floating chip follows the cursor ("new window" / "merge" / "cancel") and the
  merge target's title bar is highlighted. Clicking a card opens its tab; Ctrl+Tab / Ctrl+Shift+Tab cycle through
  home, devices and file tabs. Several terminals stay open at once.
- - The menu lives in a left **sidebar shown only on the home tab**: Dashboard, then Programs, Checks, Actions
- (expert mode only) and Campaigns (with each campaign as an indented child) at the top; Settings and Lock at the bottom. Device tabs get the full window width. The home tab
- remembers its page (a hidden one falls back to Dashboard).
+ - The menu lives in a left **sidebar shown only on the home tab**: Devices, then Programs, Checks, Actions
+ (expert and developer mode) and Campaigns (with each campaign as an indented child) at the top; Settings and Lock at the bottom. Device tabs get the full window width. The home tab
+ remembers its page (a hidden one falls back to Devices).
   - Device name is always the last byte of its IP address (`src/shared/naming.ts`).
   - Online/offline = a plain TCP connect to port 22. Never SSH-authenticate just to check status.
   - Checks run only on demand (button on the device screen), never automatically.
@@ -119,6 +121,9 @@ in `src/main/index.ts`.
   as a one-step action whose args are `{param}` of its own params, so the run dialog asks for them) and
   `programActions` (actions + custom actions: everything a program can show as a button; used by config
   validation, `ActionRunner.run`, the device screen and the Programs page).
+- `catalogIo.ts` — catalog JSON for Settings export/import: `parseCatalogText`, `catalogExportJson`,
+  `withDependencies` (a selected program also brings its checks, actions and custom actions), `mergeImport`
+  (adds into the existing catalog; same id is left alone; a taken name gets " (2)").
 - `naming.ts` — device name from IP.
 
 ### `src/main/`
@@ -199,7 +204,7 @@ in `src/main/index.ts`.
 - `TitleBar.tsx` — home tab, device tabs (shrink to fit; drag out/in via `dropDeviceTab` / `onAcceptDeviceTab`),
  drag area, counts. `icons.tsx` — the app icon (`AppIcon`, small variant) and the sidebar's stroke icons.
 - `LockScreen.tsx` — create/unlock vault.
-- `Dashboard.tsx` — device cards + FAB + right-click menu. `DeviceDialog.tsx` — add/edit device (IP, program,
+- `Dashboard.tsx` — Devices page: device cards + FAB + right-click menu. `DeviceDialog.tsx` — add/edit device (IP, program,
   ▸ Advanced: port, username, group, auth, password/key), on the shared `Modal` (its form is `#device-form`).
 - `DeviceView.tsx` — device screen: file browser (left, shown by default), terminal (`Terminal.tsx`, xterm; Shift+
  right-click menu, Find with all-match highlights + count, word color rules / Ctrl+scroll zoom in Terminal
@@ -309,10 +314,15 @@ in `src/main/index.ts`.
 - `ParamsEditor.tsx` — parameter table shared by actions and custom actions. `FunctionArgs.tsx` — custom action
   select + one input per parameter (red * = required, default as placeholder), used by checks, action steps and
   Try it.
-- `Settings.tsx` — default username/password, poll interval, **mode** (normal / expert, `AppConfig.expertMode`;
-  a new install starts in normal mode, a config.json saved before the setting existed loads as expert), verbose
+- `Settings.tsx` — default username/password, poll interval, **mode** (Normal / Expert / Developer; developer is
+  expert mode plus mock devices; `AppConfig.expertMode` and `AppConfig.developerMode`; a new install starts in
+  normal mode, a config.json saved before the setting existed loads as expert), verbose
   mode, **fast SSH ciphers** (`AppConfig.fastSshCiphers`, default on: prefer AES-GCM then AES-CTR for shells and
-  transfers; still encrypted), **developer mode**, custom buttons.
+  transfers; still encrypted), custom buttons. **Programs, checks and actions**: Export… writes
+  the catalog JSON (`catalog:export`, same shape as `corral-catalog.json`); Import… opens a JSON file (`catalog:read`)
+  and `ImportCatalogDialog` lets you tick all or some programs, checks and actions (custom actions listed with
+  actions). Selecting a program also selects the checks and actions it needs. Items already stored (same id) stay
+  as they are; a new item whose name is taken is renamed. Merge is `mergeImport` in `catalogIo.ts`, then `saveConfig`.
   With developer mode saved on, a **Mock devices** section starts/stops mock devices inside the app (IPC
   `mocks:*`, `startMocks` imported from `scripts/mock-jetsons.cjs`, always spread on 127.0.0.N, 1–30), adds the
  running ones as devices (user `nvidia`, own password, optional program) and removes devices on 127.x.x.x.
@@ -499,6 +509,11 @@ password.
  - Detached device-tab shell typing: park/adopt uses an epoch so a Strict Mode remount cannot leave the
    sink as a no-op; OSC7 cwd setup finishes before the session is marked open so its `clear` cannot wipe
    early input or a parked buffer (Dec 2026; selftest on 192.168.130.230 passed).
+ - Settings export/import of programs, checks and actions as catalog JSON, with a pick-some import dialog
+   (Dec 2026; selftest passed).
+ - Devices page rename; empty Checks, Actions and Campaigns pages match the Devices empty state (Dec 2026).
+ - Settings Mode is Normal / Expert / Developer; Developer is expert mode plus mock devices, and the separate
+   developer-mode checkbox is gone (Dec 2026; 45-point selftest passed).
 
 ## Open items / ideas not done yet
 

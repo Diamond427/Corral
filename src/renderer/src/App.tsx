@@ -29,9 +29,9 @@ import { VerboseContext } from './verbose'
 
 type Page = 'dashboard' | 'campaigns' | 'programs' | 'checks' | 'actions' | 'settings'
 
-/** Pages marked expert are shown in expert mode only. */
+/** Pages marked expert are shown in expert and developer mode. */
 const NAV: { page: Page; label: string; icon: React.ReactNode; expert?: boolean }[] = [
-  { page: 'dashboard', label: 'Dashboard', icon: <DashboardIcon /> },
+  { page: 'dashboard', label: 'Devices', icon: <DashboardIcon /> },
   { page: 'campaigns', label: 'Campaigns', icon: <CampaignsIcon /> },
   { page: 'programs', label: 'Programs', icon: <ProgramsIcon />, expert: true },
   { page: 'checks', label: 'Checks', icon: <ChecksIcon />, expert: true },

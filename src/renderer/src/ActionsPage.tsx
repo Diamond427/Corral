@@ -119,6 +119,48 @@ export default function ActionsPage({ config, statuses, onSave }: Props): React.
   const [dialog, setDialog] = useState<DialogState | null>(null)
   const close = (): void => setDialog(null)
 
+  const dialogs = (
+    <>
+      {dialog?.kind === 'steps' && (
+        <ActionDialog
+          key={`steps-${dialog.action?.id ?? 'new'}`}
+          config={config}
+          statuses={statuses}
+          action={dialog.action}
+          initialName={dialog.name}
+          onSwitchType={dialog.action ? undefined : (name) => setDialog({ kind: 'custom', name })}
+          onSave={onSave}
+          onClose={close}
+        />
+      )}
+      {dialog?.kind === 'custom' && (
+        <CustomActionDialog
+          key={`custom-${dialog.fn?.id ?? 'new'}`}
+          config={config}
+          statuses={statuses}
+          fn={dialog.fn}
+          initialName={dialog.name}
+          onSwitchType={dialog.fn ? undefined : (name) => setDialog({ kind: 'steps', name })}
+          onSave={onSave}
+          onClose={close}
+        />
+      )}
+    </>
+  )
+
+  if (config.actions.length + config.functions.length === 0) {
+    return (
+      <div className="empty">
+        <h2>No actions yet</h2>
+        <Hint>
+          <p>Press the + button to add your first action.</p>
+        </Hint>
+        {dialogs}
+        <Fab label="Add an action" onClick={() => setDialog({ kind: 'steps' })} />
+      </div>
+    )
+  }
+
   return (
     <div className="settings">
       <div className="settings-bar">
@@ -135,8 +177,6 @@ export default function ActionsPage({ config, statuses, onSave }: Props): React.
           to edit it.
         </p>
       </Hint>
-
-      {config.actions.length + config.functions.length === 0 && <div className="panel muted">No actions yet.</div>}
 
       <div className="item-list">
         {config.actions.map((action) => {
@@ -186,30 +226,7 @@ export default function ActionsPage({ config, statuses, onSave }: Props): React.
         })}
       </div>
 
-      {dialog?.kind === 'steps' && (
-        <ActionDialog
-          key={`steps-${dialog.action?.id ?? 'new'}`}
-          config={config}
-          statuses={statuses}
-          action={dialog.action}
-          initialName={dialog.name}
-          onSwitchType={dialog.action ? undefined : (name) => setDialog({ kind: 'custom', name })}
-          onSave={onSave}
-          onClose={close}
-        />
-      )}
-      {dialog?.kind === 'custom' && (
-        <CustomActionDialog
-          key={`custom-${dialog.fn?.id ?? 'new'}`}
-          config={config}
-          statuses={statuses}
-          fn={dialog.fn}
-          initialName={dialog.name}
-          onSwitchType={dialog.fn ? undefined : (name) => setDialog({ kind: 'steps', name })}
-          onSave={onSave}
-          onClose={close}
-        />
-      )}
+      {dialogs}
 
       <Fab label="Add an action" onClick={() => setDialog({ kind: 'steps' })} />
     </div>

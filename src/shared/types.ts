@@ -339,7 +339,7 @@ export interface AppConfig {
   pollIntervalMs: number
   /** Show instructions, examples and long placeholders. */
   verbose: boolean
-  /** Shows developer tools in Settings, such as mock devices. */
+  /** Developer mode: expert mode plus mock devices. Always implies `expertMode`. */
   developerMode: boolean
   /** Shows the Programs, Checks and Actions pages and lets the device screen open checks and actions for editing. */
   expertMode: boolean
@@ -638,6 +638,10 @@ export interface AppApi {
   openConfigFolder(): Promise<void>
   pickKeyFile(): Promise<string | null>
   pickLocalPath(mode: 'file' | 'folder'): Promise<string | null>
+  /** Save programs, checks and actions as a catalog JSON file. Returns the path, or null if cancelled. */
+  exportCatalog(): Promise<string | null>
+  /** Open a catalog JSON file. Returns its text and file name, or null if cancelled. */
+  readCatalogFile(): Promise<{ name: string; text: string } | null>
   /** Where checks and programs are stored (next to the executable). */
   checksFilePath(): Promise<string>
   showChecksFile(): Promise<void>

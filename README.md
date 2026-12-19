@@ -8,7 +8,7 @@ SSH. Each device runs one **program**, and the program decides which **checks** 
 
 ## Features
 
-- **Dashboard** of device cards with live online / offline status (a plain TCP probe of port 22), filtered by
+- **Devices** page of device cards with live online / offline status (a plain TCP probe of port 22), filtered by
   program or group.
 - **Device tabs** in the title bar, several open at once, each with:
   - an SSH terminal (xterm.js; right-click copies the selection),
@@ -24,8 +24,8 @@ SSH. Each device runs one **program**, and the program decides which **checks** 
   with the results kept.
 - **History** of the last runs per check, action and device.
 - Passwords are kept in a vault encrypted with a master password (scrypt + AES-256-GCM); SSH host keys are pinned.
-- **Normal / expert mode**: normal mode only uses programs, checks and actions; expert mode (master password
-  required) edits them.
+- **Normal / expert / developer mode**: normal mode only uses programs, checks and actions; expert mode (master
+  password required) edits them; developer mode is expert mode plus mock devices.
 
 ## Install
 
@@ -52,7 +52,7 @@ node scripts/mock-jetsons.cjs 2 2301 nvidia spread
 ```
 
 starts two fake devices on `127.0.0.1:2301` and `127.0.0.2:2301` (user `nvidia`, password `nvidia`) that answer
-the status probe, the checks, a shell and SFTP. The same mocks can be started inside the app: turn on developer mode
+the status probe, the checks, a shell and SFTP. The same mocks can be started inside the app: set Mode to Developer
 in Settings. Devices on 127.x.x.x are hidden while developer mode is off.
 
 ## Data

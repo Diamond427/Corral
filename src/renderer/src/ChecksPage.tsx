@@ -150,6 +150,29 @@ export default function ChecksPage({ config, statuses, onSave }: Props): React.J
 
   const index = useMemo(() => indexChecks(config.checks), [config.checks])
 
+  const addDialog = dialog && (
+    <CheckDialog
+      config={config}
+      statuses={statuses}
+      check={dialog.check}
+      onSave={onSave}
+      onClose={() => setDialog(null)}
+    />
+  )
+
+  if (config.checks.length === 0) {
+    return (
+      <div className="empty">
+        <h2>No checks yet</h2>
+        <Hint>
+          <p>Press the + button to add your first check.</p>
+        </Hint>
+        {addDialog}
+        <Fab label="Add a check" onClick={() => setDialog({})} />
+      </div>
+    )
+  }
+
   return (
     <div className="settings">
       <div className="settings-bar">
@@ -173,8 +196,6 @@ export default function ChecksPage({ config, statuses, onSave }: Props): React.J
           </p>
         )}
       </Hint>
-
-      {config.checks.length === 0 && <div className="panel muted">No checks yet.</div>}
 
       <div className="item-list">
         {config.checks.map((check) => {
@@ -205,15 +226,7 @@ export default function ChecksPage({ config, statuses, onSave }: Props): React.J
         })}
       </div>
 
-      {dialog && (
-        <CheckDialog
-          config={config}
-          statuses={statuses}
-          check={dialog.check}
-          onSave={onSave}
-          onClose={() => setDialog(null)}
-        />
-      )}
+      {addDialog}
 
       <Fab label="Add a check" onClick={() => setDialog({})} />
     </div>
