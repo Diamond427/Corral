@@ -348,6 +348,10 @@ export interface AppConfig {
    * library defaults. Default on.
    */
   fastSshCiphers: boolean
+  /** Serve the same UI on `webPort` so Chrome can open it. */
+  webServer: boolean
+  /** TCP port for the web server. Default 8787. */
+  webPort: number
   checks: Check[]
   actions: Action[]
   programs: Program[]
@@ -421,6 +425,12 @@ export type FileTabSnapshot =
       height?: number
     }
 
+/** One file or empty folder from a Chrome upload. `path` is relative (`models/a.bin`, or `models/empty/` for a folder). */
+export interface BrowserUpload {
+  path: string
+  file?: File
+}
+
 /** A file opened as its own window tab (popped out of the file viewer dialog). */
 export interface FileTab {
   id: string
@@ -437,6 +447,8 @@ export interface FileTab {
 /** Device-tab UI/shell state carried when the tab is dragged to another window. */
 export interface DeviceTabPark {
   deviceId: string
+  /** Tab id when it is not the same as `deviceId` (a duplicated tab). */
+  tabId?: string
   /** Live SSH shell to adopt in the destination (not closed on the source). */
   shellSessionId?: string
   /** xterm scrollback + screen, painted before live output resumes. */
@@ -484,6 +496,13 @@ export interface ExecResult {
   error?: string
 }
 
+export interface WebStatus {
+  running: boolean
+  port: number
+  urls: string[]
+  error?: string
+}
+
 export interface AppApi {
   vaultState(): Promise<VaultState>
   createVault(master: string): Promise<void>
@@ -507,7 +526,7 @@ export interface AppApi {
    * End of a device-tab drag: `stay` if released over this window, `moved` if another window took it,
    * `detached` if a new window was opened for it (that window has no home tab).
    */
-  dropDeviceTab(deviceId: string, park?: DeviceTabPark): Promise<'stay' | 'moved' | 'detached'>
+  dropDeviceTab(tabId: string, park?: DeviceTabPark): Promise<'stay' | 'moved' | 'detached'>
   /**
    * End of a file-tab drag: same outcomes as `dropDeviceTab`. The receiving window gets the full
    * `FileTab` (merge) or a new window is opened with that file tab (detach).
@@ -516,7 +535,7 @@ export interface AppApi {
   /** Clears the merge highlight on other windows (cancel or end of drag). */
   endDeviceTabDrag(): Promise<void>
   /** Another window dropped a device tab onto this one (optional parked UI/shell state). */
-  onAcceptDeviceTab(cb: (deviceId: string, park?: DeviceTabPark) => void): () => void
+  onAcceptDeviceTab(cb: (tabId: string, park?: DeviceTabPark) => void): () => void
   /** Another window dropped a file tab onto this one. */
   onAcceptFileTab(cb: (file: FileTab) => void): () => void
   /** True while another window is dragging a tab over this one (merge target). */
@@ -528,7 +547,7 @@ export interface AppApi {
   /** Main pushes file tabs after load when a window was opened with a file seed. */
   onSeedFiles(cb: (files: FileTab[], activeFile: string | null) => void): () => void
   /** Parked device-tab state for a window opened by dragging a device tab out. */
-  takeDevicePark(deviceId: string): Promise<DeviceTabPark | null>
+  takeDevicePark(tabId: string): Promise<DeviceTabPark | null>
   /** Main pushes parked device state after load (and on merge). */
   onDevicePark(cb: (park: DeviceTabPark) => void): () => void
   /**
@@ -587,6 +606,13 @@ export interface AppApi {
     localPaths?: string[],
     onProgress?: (p: TransferProgress) => void
   ): Promise<{ files: number; bytes: number } | null>
+  /** Chrome: upload files or folders chosen in the page (no local path on the Corral PC). */
+  uploadBrowserFiles(
+    deviceId: string,
+    remoteDir: string,
+    files: BrowserUpload[],
+    onProgress?: (p: TransferProgress) => void
+  ): Promise<{ files: number; bytes: number }>
   /** The path on this PC of a file dropped into the window. */
   pathForFile(file: File): string
   /** Opens a folder of this PC in Explorer. */
@@ -645,4 +671,6 @@ export interface AppApi {
   /** Where checks and programs are stored (next to the executable). */
   checksFilePath(): Promise<string>
   showChecksFile(): Promise<void>
+  /** Whether the Settings web server is listening, and the URLs to open. */
+  webStatus(): Promise<WebStatus>
 }

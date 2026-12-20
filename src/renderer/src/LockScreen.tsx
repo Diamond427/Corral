@@ -85,7 +85,7 @@ export default function LockScreen({ exists, onUnlocked, onReset }: Props): Reac
         <button className="primary" type="submit" disabled={busy || !master}>
           {busy ? 'Working…' : exists ? 'Unlock' : 'Create and continue'}
         </button>
-        {exists && (
+        {exists && !window.corralWeb && (
           <button type="button" className="link" onClick={() => void reset()}>
             Forgot it? Reset master password
           </button>

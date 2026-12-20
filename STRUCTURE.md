@@ -44,6 +44,7 @@ Not in git: `node_modules/`, `out/` (build output), `release/` (installers), and
 - The renderer has no Node access (context isolation). Everything goes through `window.api`, whose type is
   `AppApi` in `src/shared/types.ts`. Adding a feature that needs the main process means touching four places:
   `AppApi` (types.ts), the preload mapping, an `ipcMain.handle` in `main/index.ts`, and the code doing the work.
+  Chrome uses the same handlers: `web.ts` serves the UI and `/api/ws`, and `webApi.ts` implements `window.api`.
 - Live updates (device status, check results, action runs, campaign cells, history, shell output) are events
   the renderer subscribes to with `api.on…`.
 - `src/shared` has no Electron or Node imports, so both sides can use it.
@@ -52,7 +53,7 @@ Not in git: `node_modules/`, `out/` (build output), `release/` (installers), and
 
 | File | Role |
 |---|---|
-| `index.ts` | Creates windows (own title bar, `titleBarOverlay`; several windows via dragged device tabs), registers every IPC handler, lock / unlock, expert-mode password gate, wires the runners together; broadcasts live updates to every window. |
+| `index.ts` | Creates windows (own title bar, `titleBarOverlay`; several windows via dragged device tabs), registers every IPC handler, lock / unlock, expert-mode password gate, wires the runners together; broadcasts live updates to every window and Chrome tab. Closing the home window hides it to the tray. |
 | `paths.ts` | App name, data folder `%APPDATA%\corral` (with a one-time copy from the old `jetson-manager` folder), location of `corral-catalog.json`. |
 | `config.ts` | Loads and saves `config.json` (devices, settings) and the catalog (programs, checks, actions, custom actions); drops dangling references. |
 | `vault.ts` | Master-password vault (scrypt + AES-256-GCM) holding the device and default passwords. |
@@ -65,6 +66,8 @@ Not in git: `node_modules/`, `out/` (build output), `release/` (installers), and
 | `campaigns.ts` | `CampaignRunner`: campaign tables, per-device cell queues, fix-then-recheck, `campaigns.json`. |
 | `history.ts` | Last runs per check, action and device (`history.json`). |
 | `transfer.ts` | SFTP upload / download with progress, folder listing, file preview reads, writes for the text editor, rename. |
+| `web.ts` | Settings web server: same UI in Chrome, master-password cookie, WebSocket RPC, browser upload / download. |
+| `ws.ts` | Minimal WebSocket handshake and text frames for the web server. |
 
 ## `src/preload/`
 
@@ -81,6 +84,7 @@ Not in git: `node_modules/`, `out/` (build output), `release/` (installers), and
 | `actionTree.ts` | Action helpers: flatten nested actions, parameters (`{name}` filling, validation), who uses an action, fix-action cleanup. |
 | `functionTree.ts` | Custom-action helpers: signatures, arguments, who uses one, `programActions` (actions + custom actions a program can offer). |
 | `naming.ts` | Device name = last byte of the IP; `isMockHost` (127.x.x.x). |
+| `rpcJson.ts` | Encode / decode `Uint8Array` for the Chrome WebSocket bridge. |
 
 ## `src/renderer/` — the UI
 
@@ -91,9 +95,10 @@ Not in git: `node_modules/`, `out/` (build output), `release/` (installers), and
 | File | Role |
 |---|---|
 | `App.tsx` | Top-level state (config, statuses, check results, action runs, campaigns), home tab with the sidebar, one `DeviceView` per open tab, hides mock devices outside developer mode. |
-| `TitleBar.tsx` | Home tab, device tabs (fixed width, shrink when crowded; drag out/in between windows), online / not-online counts; empty space drags the window. |
+| `TitleBar.tsx` | Home tab, device tabs (fixed width, shrink when crowded; drag out/in between windows; right-click Duplicate / Close), online / not-online counts; empty space drags the window. |
 | `LockScreen.tsx` | Create or unlock the vault. |
 | `api.ts` | `api` (= `window.api`), `errorText` for IPC errors, status labels. |
+| `webApi.ts` | Chrome `window.api`: login cookie, WebSocket RPC, browser file upload / download; Settings hidden; default context menu off. |
 | `styles.css` | All styling; design tokens are CSS variables at the top (`:root`). |
 | `icons.tsx` | App icon and the stroke icons (sidebar, files, fix, redo, …). |
 | `verbose.tsx` | `<Hint>` and `usePlaceholder()`: help text shown only in verbose mode. |
@@ -109,7 +114,7 @@ Not in git: `node_modules/`, `out/` (build output), `release/` (installers), and
 | `ChecksPage.tsx` | Checks list and `CheckDialog` (all check types, fix action, Test and History tabs). Expert mode. |
 | `ActionsPage.tsx` | Actions and custom actions list, `ActionDialog` (steps, parameters, Test and History tabs). Expert mode. |
 | `CustomActionDialog.tsx` | Custom action dialog: General / Code / Test / History tabs, code reference. |
-| `Settings.tsx` | Defaults, poll interval, normal / expert / developer mode (asks for the master password), verbose, mock devices, custom buttons. |
+| `Settings.tsx` | Defaults, poll interval, normal / expert / developer mode (asks for the master password), verbose, web server, mock devices, custom buttons. |
 
 ### Device tab
 

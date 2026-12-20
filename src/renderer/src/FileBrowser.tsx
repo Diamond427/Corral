@@ -1,6 +1,13 @@
 import { useCallback, useEffect, useImperativeHandle, useRef, useState, type Ref } from 'react'
 import { formatBytes } from '../../shared/checkTree'
-import type { DeviceTabPark, FileTabSnapshot, RemoteEntry, RemoteListing, TransferProgress } from '../../shared/types'
+import type {
+  BrowserUpload,
+  DeviceTabPark,
+  FileTabSnapshot,
+  RemoteEntry,
+  RemoteListing,
+  TransferProgress
+} from '../../shared/types'
 import { api, errorText } from './api'
 import FilePreview, { confirmPreviewSize, previewKind, type FilePreviewHandle } from './FilePreview'
 import {
@@ -59,6 +66,47 @@ const TYPE_RESET_MS = 1000
 
 const join = (dir: string, name: string): string => (dir === '/' ? `/${name}` : `${dir}/${name}`)
 const parent = (dir: string): string => dir.slice(0, dir.lastIndexOf('/')) || '/'
+
+/** Walk a Chrome drop, including folders (`webkitGetAsEntry`). Empty folders are kept as `name/`. */
+async function uploadsFromDrop(entries: FileSystemEntry[], fallback: File[]): Promise<BrowserUpload[]> {
+  if (entries.length === 0) return fallback.map((file) => ({ path: file.webkitRelativePath || file.name, file }))
+  const out: BrowserUpload[] = []
+  const readDir = (dir: FileSystemDirectoryEntry): Promise<FileSystemEntry[]> =>
+    new Promise((resolve, reject) => {
+      const reader = dir.createReader()
+      const all: FileSystemEntry[] = []
+      const next = (): void => {
+        reader.readEntries((batch) => {
+          if (batch.length === 0) resolve(all)
+          else {
+            all.push(...batch)
+            next()
+          }
+        }, reject)
+      }
+      next()
+    })
+  const walk = async (entry: FileSystemEntry, prefix: string): Promise<void> => {
+    if (entry.isFile) {
+      const file = await new Promise<File>((resolve, reject) => (entry as FileSystemFileEntry).file(resolve, reject))
+      out.push({ path: prefix, file })
+      return
+    }
+    if (!entry.isDirectory) return
+    const kids = await readDir(entry as FileSystemDirectoryEntry)
+    if (kids.length === 0) out.push({ path: `${prefix}/` })
+    else for (const kid of kids) await walk(kid, `${prefix}/${kid.name}`)
+  }
+  for (const entry of entries) await walk(entry, entry.name)
+  return out
+}
+
+function chromeDownloadUrl(deviceId: string, remotePaths: string[]): string {
+  const q = new URLSearchParams()
+  q.set('device', deviceId)
+  for (const p of remotePaths) q.append('path', p)
+  return `${location.origin}/api/download?${q}`
+}
 
 const samePreviewSnap = (a?: FileTabSnapshot, b?: FileTabSnapshot): boolean => {
   if (a === b) return true
@@ -244,8 +292,38 @@ export default function FileBrowser({ deviceId, online, hidden, terminalCwd, onC
     if (listing && listing.path !== '/') browse(parent(listing.path), listing.path.slice(listing.path.lastIndexOf('/') + 1))
   }
 
+  const pickBrowserFiles = (): Promise<File[]> =>
+    new Promise((resolve) => {
+      const input = document.createElement('input')
+      input.type = 'file'
+      input.multiple = true
+      input.onchange = () => resolve([...(input.files ?? [])])
+      input.oncancel = () => resolve([])
+      input.click()
+    })
+
+  const uploadBrowser = async (files: BrowserUpload[]): Promise<void> => {
+    if (!listing || files.length === 0) return
+    const dir = listing.path
+    setStatus({ kind: 'busy', text: `Uploading ${files.length} item(s)…` })
+    try {
+      const t = await api.uploadBrowserFiles(deviceId, dir, files, (p) => {
+        setStatus({ kind: 'busy', text: transferLabel('Uploading', p), progress: p })
+      })
+      setStatus({ kind: 'ok', text: `Uploaded ${t.files} file(s), ${formatBytes(t.bytes)}, to ${dir}` })
+      if (listing.path === dir) void load(dir, selected[0] ?? null)
+    } catch (err) {
+      setStatus({ kind: 'error', text: `Upload failed: ${errorText(err)}` })
+    }
+  }
+
   const uploadInto = async (local?: string[]): Promise<void> => {
     if (!listing) return
+    if (window.corralWeb) {
+      const files = local ? [] : await pickBrowserFiles()
+      if (!local) await uploadBrowser(files.map((file) => ({ path: file.name, file })))
+      return
+    }
     const dir = listing.path
     setStatus({ kind: 'busy', text: local ? `Uploading ${local.length} item(s)…` : 'Choose files to upload…' })
     try {
@@ -430,15 +508,29 @@ export default function FileBrowser({ deviceId, online, hidden, terminalCwd, onC
   useEffect(() => () => clearTimeout(typedTimer.current), [])
 
   const dragOut = (ev: React.DragEvent, e: RemoteEntry): void => {
-    ev.preventDefault()
     if (busy || renaming) return
     const list = selected.includes(e.name) ? chosen : [e]
     if (!selected.includes(e.name)) selectOnly(e.name)
     const known = list.reduce((n, x) => n + (x.kind === 'file' ? x.size : 0), 0)
     if (known > DRAG_MAX_BYTES) {
+      ev.preventDefault()
       setStatus({ kind: 'error', text: `Too large to drag (${formatBytes(known)}). Use Download… instead.` })
       return
     }
+    if (window.corralWeb) {
+      const remote = paths(list)
+      const one = list.length === 1
+      const zip = !one || list[0].kind === 'dir'
+      const filename = (!one ? 'download.zip' : zip ? `${list[0].name}.zip` : list[0].name).replace(/:/g, '_')
+      const mime = zip ? 'application/zip' : 'application/octet-stream'
+      ev.dataTransfer.effectAllowed = 'copy'
+      ev.dataTransfer.setData('DownloadURL', `${mime}:${filename}:${chromeDownloadUrl(deviceId, remote)}`)
+      ev.dataTransfer.setData('text/plain', filename)
+      draggingOut = true
+      setStatus({ kind: 'busy', text: `Drop ${filename} where you want it.` })
+      return
+    }
+    ev.preventDefault()
     const label = list.length === 1 ? list[0].name : `${list.length} items`
     setStatus({ kind: 'busy', text: `Preparing ${label}… keep the mouse button down, then drop into a folder.` })
     draggingOut = true
@@ -566,6 +658,18 @@ export default function FileBrowser({ deviceId, online, hidden, terminalCwd, onC
           e.preventDefault()
           setDragOver(false)
           if (draggingOut) return
+          if (window.corralWeb) {
+            const entries = [...e.dataTransfer.items]
+              .map((item) => item.webkitGetAsEntry?.() ?? null)
+              .filter((entry): entry is FileSystemEntry => entry != null)
+            const fallback = [...e.dataTransfer.files]
+            if ((entries.length > 0 || fallback.length > 0) && !busy) {
+              void uploadsFromDrop(entries, fallback)
+                .then((files) => uploadBrowser(files))
+                .catch((err) => setStatus({ kind: 'error', text: `Upload failed: ${errorText(err)}` }))
+            }
+            return
+          }
           const local = [...e.dataTransfer.files].map((f) => api.pathForFile(f)).filter(Boolean)
           if (local.length > 0 && !busy) void uploadInto(local)
         }}
@@ -597,6 +701,11 @@ export default function FileBrowser({ deviceId, online, hidden, terminalCwd, onC
               title={`${e.name}${e.link ? ' (link)' : ''}\n${e.kind === 'dir' ? 'Folder' : formatBytes(e.size)}${e.mtime ? ` · ${new Date(e.mtime * 1000).toLocaleString()}` : ''}`}
               draggable={renaming?.name !== e.name}
               onDragStart={(ev) => dragOut(ev, e)}
+              onDragEnd={() => {
+                if (!window.corralWeb) return
+                draggingOut = false
+                setStatus((s) => (s?.kind === 'busy' ? null : s))
+              }}
               onClick={(ev) => clickRow(ev, e)}
               onDoubleClick={(ev) => !ev.ctrlKey && !ev.shiftKey && open(e)}
               onContextMenu={(ev) => {

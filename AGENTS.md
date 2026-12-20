@@ -49,16 +49,29 @@ This file is the context for any AI agent or developer continuing the work. Keep
  close buttons (`titleBarOverlay`, so snap layouts work); the title bar reserves their width with
  `env(titlebar-area-*)`. Empty title bar space drags the window; tabs and buttons are `no-drag`. Dialogs start
  below the title bar (`--titlebar-h`, 38 px, must equal `titleBarOverlay.height` in `index.ts`).
+  - **Closing the main window hides it** to the notification area (tray icon). The app, vault and web server
+    keep running. Click the icon, or **Open Corral** in its menu, to show the window again; **Quit** there
+    actually exits (and locks). Minimize still uses the taskbar. A second launch of Corral shows the window.
+    Windows opened by dragging a tab out still close when their last tab closes.
   - **Verbose mode** (Settings) shows instructions, examples and long placeholders; when off, hide them.
     Use `<Hint>` and `usePlaceholder()` from `src/renderer/src/verbose.tsx` for any explanatory text.
-  - Empty Checks, Actions and Campaigns pages use the same centred empty state as Devices (`No … yet`, + button).
+  - **Web server** (Settings): "Host Corral on a port" (default 8787) listens on `0.0.0.0` and serves the same UI
+    so Chrome can open it and control devices. Each browser tab must enter the master password (unlocking the
+    desktop app does not log Chrome in). The connection is HTTP, not encrypted. Settings shows the local and LAN
+    URLs while it is running. Locking the app (or quitting) ends every Chrome session. In Chrome the Settings
+    page is hidden, Lock locks the vault the same way as the desktop app, and the browser's own context menu
+    is disabled (Corral's menus still open). The Chrome tab shows the Corral icon (`src/renderer/index.html`
+    links `/favicon.ico`, `/icon.svg`, `/icon.png` from `src/renderer/public`; `make-icon.cjs` copies them).
+  - Empty Programs, Checks, Actions and Campaigns pages use the same centred empty state as Devices (`No … yet`, + button).
   - Devices page is status-only: device cards show name, program name, one line of check summary, a small red/green
     dot top-right for connection status, and a right-click menu (Edit / Remove). No IP on the card. The program /
     group filters are remembered (`jm.dashboardProgram`, `jm.dashboardGroup`; a deleted one falls back to "All").
  - Device tabs are the first level of the window (Termius-style): the title bar holds a pinned **home tab** (app
  icon + "Corral"), then one tab per open device (status dot, name, program, ×; middle-click closes),
  then the online / not-online counts. Tabs prefer a fixed width (~180 px) and shrink together when the bar is
- full (program name and inactive close buttons hide first; names end in "…"). Drag a device tab out of the
+ full (program name and inactive close buttons hide first; names end in "…"). Right-click a device tab for
+ Duplicate (a second tab of the same device in this window, with its own terminal and file browser) or Close.
+ Clicking a device card focuses an already open tab of that device. Drag a device tab out of the
  window to open it in a new window, or onto another Corral window to merge it there (the live shell, terminal
  buffer, file-browser folder and open file edits move with the tab). Only the first window has the home tab;
  windows opened by dragging a tab out or popping a file viewer are without home (closing their last tab closes
@@ -68,7 +81,7 @@ This file is the context for any AI agent or developer continuing the work. Keep
  merge target's title bar is highlighted. Clicking a card opens its tab; Ctrl+Tab / Ctrl+Shift+Tab cycle through
  home, devices and file tabs. Several terminals stay open at once.
  - The menu lives in a left **sidebar shown only on the home tab**: Devices, then Programs, Checks, Actions
- (expert and developer mode) and Campaigns (with each campaign as an indented child) at the top; Settings and Lock at the bottom. Device tabs get the full window width. The home tab
+ (expert and developer mode) and Campaigns (with each campaign as an indented child) at the top; Settings (desktop only) and Lock at the bottom. Device tabs get the full window width. The home tab
  remembers its page (a hidden one falls back to Devices).
   - Device name is always the last byte of its IP address (`src/shared/naming.ts`).
   - Online/offline = a plain TCP connect to port 22. Never SSH-authenticate just to check status.
@@ -82,7 +95,8 @@ This file is the context for any AI agent or developer continuing the work. Keep
 - `npm run dev` — run with hot reload.
 - `npx tsc --noEmit` — type-check (run after every change; must be clean).
 - `npx electron scripts/make-icon.cjs` — regenerates the app icon (`build/icon.ico` 16–256 px, `icon.png`,
- `icon.svg`; green chip with a terminal prompt, a simplified variant ≤ 32 px). electron-builder uses
+ `icon.svg`; green chip with a terminal prompt, a simplified variant ≤ 32 px) and copies them to
+ `src/renderer/public` (`favicon.ico`, `icon.png`, `icon.svg`) for the Chrome tab. electron-builder uses
  `build/icon.ico`; dev runs set it on the window. Keep `AppIcon` in `icons.tsx` in step if the design changes.
 - `npm run dist` — builds `release/Corral-0.1.0-setup.exe` and `...-portable.exe`. If electron-builder
   stalls after writing the setup exe, kill it and run `npx electron-builder --win`. Offline: `electronDist`
@@ -101,7 +115,8 @@ This file is the context for any AI agent or developer continuing the work. Keep
 
 Context isolation on. Renderer talks to main only through `window.api` (type `AppApi` in `src/shared/types.ts`),
 implemented in `src/preload/index.ts` with `ipcRenderer.invoke` / event subscriptions, handled by `ipcMain.handle`
-in `src/main/index.ts`.
+in `src/main/index.ts`. The same handlers also serve Chrome: `src/main/web.ts` hosts HTTP + WebSocket `/api/ws`,
+and `src/renderer/src/webApi.ts` installs `window.api` when the page is opened over http(s) without the preload.
 
 ### `src/shared/` (used by main and renderer)
 - `types.ts` — all data types and the `AppApi` interface.
@@ -125,11 +140,15 @@ in `src/main/index.ts`.
   `withDependencies` (a selected program also brings its checks, actions and custom actions), `mergeImport`
   (adds into the existing catalog; same id is left alone; a taken name gets " (2)").
 - `naming.ts` — device name from IP.
+- `rpcJson.ts` — `encodeRpc` / `decodeRpc`: JSON stand-in for `Uint8Array` (base64 `__u8`) so the WebSocket
+  bridge can carry the same payloads as Electron IPC. No Node `Buffer`, so the renderer can share it.
 
 ### `src/main/`
 - `index.ts` — windows (several; drag a device tab out/in), IPC handlers, lock/unlock, wiring of
-  `DeviceManager` and `ActionRunner`. Live updates, config and vault lock/unlock are broadcast to every window;
-  file dialogs open on the asking window; closing a window only ends that window's shells.
+  `DeviceManager` and `ActionRunner`. Live updates, config and vault lock/unlock are broadcast to every window
+  and to Chrome tabs; file dialogs open on the asking window; closing a window only ends that window's shells.
+  Closing the home window hides it and leaves a tray icon (Open / Quit); Quit locks and exits. `RpcClient` is
+  one Electron window or one Chrome tab. `config:save` starts or stops the web server.
 - `vault.ts` — master-password vault: scrypt + AES-256-GCM. Stores device/default passwords. Portable between PCs
   (no DPAPI); the master password is the only key.
 - `config.ts` — load/save. Device list and settings go to `%APPDATA%\corral\config.json`; checks, actions and
@@ -139,6 +158,11 @@ in `src/main/index.ts`.
   through `corral.copying` (old folder untouched). `checksFilePath()`: `corral-catalog.json` next to the exe
   (portable: `PORTABLE_EXECUTABLE_DIR`), project root in dev; a `jetson-checks.json` there is copied to it once
   when it's missing.
+- `web.ts` — Settings web server on `0.0.0.0`: static UI (or Vite proxy in dev), `/api/login` with a
+  `corral_web` HttpOnly cookie, `/api/ws` RPC, download / upload / local-file. `/api/download` takes one or more
+  `path` values; a folder (or several items) is returned as a zip. `/api/upload` keeps relative multipart names
+  so a dropped folder is recreated. Login is rate-limited. `clearWebSessions()` on Lock. `ws.ts` — minimal
+  WebSocket handshake and text frames.
 - `devices.ts` — `DeviceManager`: TCP status polling of port 22; lazy SSH connections closed after 60 s idle;
   `exec(deviceId, cmd, sudo, timeoutMs)`; interactive shell for the terminal; `withSftp(deviceId, fn)` (reuses one
   SFTP channel per SSH session until idle close).
@@ -201,9 +225,14 @@ in `src/main/index.ts`.
  device ids, `activeTab` = shown device or null for home; holds statuses, check results and latest action run per
  device. Every open device's `DeviceView` stays mounted (inactive ones `hidden`) so its terminal session keeps
  running; tabs close when the device is removed or on Lock. The title bar also shows on the lock screen.
-- `TitleBar.tsx` — home tab, device tabs (shrink to fit; drag out/in via `dropDeviceTab` / `onAcceptDeviceTab`),
- drag area, counts. `icons.tsx` — the app icon (`AppIcon`, small variant) and the sidebar's stroke icons.
-- `LockScreen.tsx` — create/unlock vault.
+- `main.tsx` — mounts `App`; on http(s) without preload, `installWebApi()` from `webApi.ts`.
+- `webApi.ts` — Chrome `AppApi` over `fetch` + WebSocket. Uploads use a file picker / drop (folders keep their
+  relative paths); downloads go to the browser, and a folder is saved as `name.zip`. Tab drag, pop-out, reset vault,
+  and opening folders on the PC are no-ops or refused. Chrome's default context menu is disabled.
+- `api.ts` — `api` looks up `window.api` on each call so the Chrome bridge can be installed first.
+- `TitleBar.tsx` — home tab, device tabs (shrink to fit; drag out/in via `dropDeviceTab` / `onAcceptDeviceTab`;
+ right-click Duplicate / Close), drag area, counts. `icons.tsx` — the app icon (`AppIcon`, small variant) and the sidebar's stroke icons.
+- `LockScreen.tsx` — create/unlock vault. Reset is hidden in Chrome (reset from the desktop app).
 - `Dashboard.tsx` — Devices page: device cards + FAB + right-click menu. `DeviceDialog.tsx` — add/edit device (IP, program,
   ▸ Advanced: port, username, group, auth, password/key), on the shared `Modal` (its form is `#device-form`).
 - `DeviceView.tsx` — device screen: file browser (left, shown by default), terminal (`Terminal.tsx`, xterm; Shift+
@@ -224,7 +253,10 @@ in `src/main/index.ts`.
  which shows the exported `CheckDialog` / `ActionDialog` / `CustomActionDialog` and saves through App's `save`.
 - `FileBrowser.tsx` — SFTP browser (IPC `files:list` → `listDir` in `transfer.ts`: realpath, folders first,
   links show their target's kind). Up / Home / Refresh / Upload / Download (the selected items) buttons; uploads/
-  downloads show “N of M files” plus a thin progress bar, editable path,
+  downloads show “N of M files” plus a thin progress bar, editable path. In Chrome, Upload and file/folder drops use
+  the browser file picker and `uploadBrowserFiles` (a drop walks `webkitGetAsEntry` so a folder keeps its tree);
+  Download saves through the browser (a folder as `name.zip`). Dragging a row out sets Chrome's `DownloadURL` so
+  the file or folder zip can be dropped where the user wants it.
   **follow terminal directory** toggle (`jm.followTerminalDir`; when on, the list tracks the shell cwd from OSC 7 —
   browsing manually turns it off), show-hidden toggle (`jm.showHiddenFiles`; eye / crossed eye icon). Multi-select
   like Explorer: Ctrl+click toggles, Shift+click selects a range, Ctrl+A, arrows (Shift extends), Escape clears;
@@ -318,7 +350,8 @@ in `src/main/index.ts`.
   expert mode plus mock devices; `AppConfig.expertMode` and `AppConfig.developerMode`; a new install starts in
   normal mode, a config.json saved before the setting existed loads as expert), verbose
   mode, **fast SSH ciphers** (`AppConfig.fastSshCiphers`, default on: prefer AES-GCM then AES-CTR for shells and
-  transfers; still encrypted), custom buttons. **Programs, checks and actions**: Export… writes
+  transfers; still encrypted), **web server** (`AppConfig.webServer` / `webPort`, default off / 8787) with the
+  running URLs, custom buttons. **Programs, checks and actions**: Export… writes
   the catalog JSON (`catalog:export`, same shape as `corral-catalog.json`); Import… opens a JSON file (`catalog:read`)
   and `ImportCatalogDialog` lets you tick all or some programs, checks and actions (custom actions listed with
   actions). Selecting a program also selects the checks and actions it needs. Items already stored (same id) stay
@@ -514,6 +547,15 @@ password.
  - Devices page rename; empty Checks, Actions and Campaigns pages match the Devices empty state (Dec 2026).
  - Settings Mode is Normal / Expert / Developer; Developer is expert mode plus mock devices, and the separate
    developer-mode checkbox is gone (Dec 2026; 45-point selftest passed).
+ - Settings web server: host the same Corral UI on a custom port so Chrome can unlock with the master password
+   and control devices (Dec 2026; desktop selftest + Chrome device control on a mock passed).
+ - Closing the main window hides Corral to the tray; Quit in the tray menu exits (Dec 2026).
+ - Chrome Lock works; Settings is hidden in the browser; Chrome's context menu is disabled; a device tab can be
+   duplicated in the same window from its right-click menu (Dec 2026).
+ - Chrome file browser: folder download as zip, drag a file or folder to a chosen place, drop a folder with its
+   contents (Dec 2026; Chrome on a mock passed).
+ - Chrome tab icon (favicon) for the hosted UI (Dec 2026).
+ - Empty Programs page matches the Devices / Checks / Actions empty state (Dec 2026).
 
 ## Open items / ideas not done yet
 

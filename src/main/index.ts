@@ -3,9 +3,11 @@ import {
   BrowserWindow,
   dialog,
   ipcMain,
+  Menu,
   nativeImage,
   screen,
   shell,
+  Tray,
   type IpcMainInvokeEvent,
   type NativeImage,
   type WebContents
@@ -39,9 +41,16 @@ import { History } from './history'
 import { APP_NAME, checksFilePath, configDir, useDataDir } from './paths'
 import { download, listDir, readHead, removeRemote, renameRemote, sftpPath, upload, writeRemote } from './transfer'
 import { changeMaster, createVault, isUnlocked, lockVault, resetVault, unlockVault, vaultExists, verifyMaster } from './vault'
+import { applyWebServer, broadcastWeb, clearWebSessions, stopWebServer, webStatus, type WebHost, type WebRpcClient } from './web'
 
 /** Every open Corral window; device tabs can be dragged between them. */
 const windows = new Set<BrowserWindow>()
+/** The window with the home tab. Closing it hides to the tray instead of quitting. */
+let mainWindow: BrowserWindow | null = null
+/** Tray icon while the app stays running with no window. */
+let tray: Tray | null = null
+/** True once Quit was chosen, so the main window is allowed to close. */
+let quitting = false
 /** Set by a right master password; the next config save may turn expert mode on (and uses it up). */
 let expertGranted = false
 
@@ -49,6 +58,79 @@ const broadcast = (channel: string, ...args: unknown[]): void => {
   for (const win of windows) {
     if (!win.isDestroyed()) win.webContents.send(channel, ...args)
   }
+  broadcastWeb(channel, args)
+}
+
+/** One Electron window or one Chrome tab talking to the same handlers. */
+interface RpcClient {
+  id: string
+  owner: unknown
+  kind: 'window' | 'web'
+  send(channel: string, ...args: unknown[]): void
+  destroyed(): boolean
+  window(): BrowserWindow | null
+}
+
+const handlers = new Map<string, (client: RpcClient, ...args: any[]) => unknown>()
+const senders = new Map<string, (client: RpcClient, ...args: any[]) => void>()
+
+const windowClients = new WeakMap<WebContents, RpcClient>()
+
+function fromIpc(e: { sender: WebContents }): RpcClient {
+  const existing = windowClients.get(e.sender)
+  if (existing) return existing
+  const client: RpcClient = {
+    id: String(e.sender.id),
+    owner: e.sender,
+    kind: 'window',
+    send: (channel, ...args) => {
+      if (!e.sender.isDestroyed()) e.sender.send(channel, ...args)
+    },
+    destroyed: () => e.sender.isDestroyed(),
+    window: () => BrowserWindow.fromWebContents(e.sender)
+  }
+  windowClients.set(e.sender, client)
+  return client
+}
+
+const ownsContents = (sink: ShellSink, contents: WebContents): boolean =>
+  ((sink as OwnedSink).owner as RpcClient | undefined)?.owner === contents
+
+function handle(channel: string, fn: (client: RpcClient, ...args: any[]) => unknown): void {
+  handlers.set(channel, fn)
+  ipcMain.handle(channel, (e, ...args) => fn(fromIpc(e), ...args))
+}
+
+function contentsOf(client: RpcClient): WebContents | null {
+  return client.kind === 'window' ? (client.owner as WebContents) : null
+}
+
+function onSend(channel: string, fn: (client: RpcClient, ...args: any[]) => void): void {
+  senders.set(channel, fn)
+  ipcMain.on(channel, (e, ...args) => fn(fromIpc(e), ...args))
+}
+
+const webClients = new Map<string, RpcClient & { markGone(): void }>()
+
+function webClient(rpc: WebRpcClient): RpcClient {
+  const existing = webClients.get(rpc.id)
+  if (existing) return existing
+  let alive = true
+  const client: RpcClient & { markGone(): void } = {
+    id: rpc.id,
+    owner: rpc,
+    kind: 'web',
+    send: (channel, ...args) => {
+      if (alive) rpc.send(channel, ...args)
+    },
+    destroyed: () => !alive,
+    window: () => null,
+    markGone: () => {
+      alive = false
+    }
+  }
+  webClients.set(rpc.id, client)
+  return client
 }
 
 const manager = new DeviceManager((status: DeviceStatus) => {
@@ -90,11 +172,12 @@ function start(): void {
 }
 
 interface OwnedSink extends ShellSink {
-  owner: WebContents
+  owner: unknown
 }
 
 /** Initial device / file tabs for a window opened by dragging a tab out or popping a file viewer. */
 type WindowSeed = {
+  /** Tab tokens: device id, or `tabId~deviceId` for a duplicated tab. */
   tabs?: string[]
   activeTab?: string | null
   /** File viewer tabs (each is a full-window FilePreview). */
@@ -115,8 +198,12 @@ const fileTabId = (deviceId: string, filePath: string): string => `file:${device
 /** File tabs (with snapshots) waiting for the new window's renderer to call `files:takeSeed`. */
 const pendingFileSeeds = new Map<string, { files: FileTab[]; activeFile: string | null }>()
 const pendingFileSeedsByContents = new WeakMap<WebContents, { files: FileTab[]; activeFile: string | null }>()
-/** Device parks waiting for the destination window (by device id, and by webContents for new windows). */
+/** Device parks waiting for the destination window (by tab id, and by webContents for new windows). */
 const pendingDeviceParks = new Map<string, DeviceTabPark>()
+
+const parkKey = (park: DeviceTabPark): string => park.tabId || park.deviceId
+
+const tabToken = (tabId: string, deviceId: string): string => (tabId === deviceId ? deviceId : `${tabId}~${deviceId}`)
 const pendingDeviceParksByContents = new WeakMap<WebContents, DeviceTabPark[]>()
 
 type TabDropKind = 'stay' | 'merge' | 'detach'
@@ -143,10 +230,10 @@ const setMergeHighlight = (target: BrowserWindow | null): void => {
 }
 
 const openDialog = (
-  e: IpcMainInvokeEvent,
+  client: RpcClient,
   options: Electron.OpenDialogOptions
 ): Promise<Electron.OpenDialogReturnValue> => {
-  const win = windowOf(e)
+  const win = client.window()
   return win ? dialog.showOpenDialog(win, options) : dialog.showOpenDialog(options)
 }
 
@@ -174,6 +261,15 @@ function createWindow(seed: WindowSeed = {}): BrowserWindow {
     }
   })
   windows.add(win)
+  if (seed.home !== false) {
+    mainWindow = win
+    win.on('close', (e) => {
+      if (quitting) return
+      e.preventDefault()
+      win.hide()
+      win.setSkipTaskbar(true)
+    })
+  }
 
   const contents = win.webContents
   contents.on('preload-error', (_e, preloadPath, error) => console.error(`Preload failed (${preloadPath}):`, error))
@@ -181,13 +277,13 @@ function createWindow(seed: WindowSeed = {}): BrowserWindow {
     if (/^https?:/.test(url)) void shell.openExternal(url)
     return { action: 'deny' }
   })
-  contents.on('render-process-gone', () => manager.closeShellsWhere((s) => (s as OwnedSink).owner === contents))
+  contents.on('render-process-gone', () => manager.closeShellsWhere((s) => ownsContents(s, contents)))
   contents.on('did-start-navigation', (_e, _url, _inPlace, isMainFrame) => {
-    if (isMainFrame) manager.closeShellsWhere((s) => (s as OwnedSink).owner === contents)
+    if (isMainFrame) manager.closeShellsWhere((s) => ownsContents(s, contents))
   })
   win.on('closed', () => {
     windows.delete(win)
-    manager.closeShellsWhere((s) => (s as OwnedSink).owner === contents)
+    manager.closeShellsWhere((s) => ownsContents(s, contents))
   })
 
   const parts: string[] = []
@@ -215,7 +311,7 @@ function createWindow(seed: WindowSeed = {}): BrowserWindow {
   const hash = parts.length ? `#${parts.join('&')}` : ''
   if (seed.deviceParks && seed.deviceParks.length > 0) {
     pendingDeviceParksByContents.set(contents, seed.deviceParks)
-    for (const park of seed.deviceParks) pendingDeviceParks.set(park.deviceId, park)
+    for (const park of seed.deviceParks) pendingDeviceParks.set(parkKey(park), park)
   }
   if (fileSeedToken || (seed.deviceParks && seed.deviceParks.length > 0)) {
     contents.once('did-finish-load', () => {
@@ -233,6 +329,51 @@ function createWindow(seed: WindowSeed = {}): BrowserWindow {
     void win.loadFile(path.join(__dirname, '../renderer/index.html'), { hash: hash.replace(/^#/, '') })
   }
   return win
+}
+
+function trayIcon(): NativeImage {
+  const root = app.getAppPath()
+  const ico = nativeImage.createFromPath(path.join(root, 'build', 'icon.ico'))
+  if (!ico.isEmpty()) return ico
+  return nativeImage.createFromPath(path.join(root, 'build', 'icon.png'))
+}
+
+/** Show the home window again, creating it if it was destroyed. */
+function showMainWindow(): void {
+  if (!mainWindow || mainWindow.isDestroyed()) {
+    mainWindow = createWindow()
+    return
+  }
+  mainWindow.setSkipTaskbar(false)
+  if (mainWindow.isMinimized()) mainWindow.restore()
+  mainWindow.show()
+  mainWindow.focus()
+}
+
+function ensureTray(): void {
+  if (tray) return
+  const icon = trayIcon()
+  if (icon.isEmpty()) {
+    console.error('Tray icon missing (build/icon.ico)')
+    return
+  }
+  tray = new Tray(icon)
+  tray.setToolTip(APP_NAME)
+  tray.setContextMenu(
+    Menu.buildFromTemplate([
+      { label: 'Open Corral', click: () => showMainWindow() },
+      { type: 'separator' },
+      {
+        label: 'Quit',
+        click: () => {
+          quitting = true
+          app.quit()
+        }
+      }
+    ])
+  )
+  tray.on('click', () => showMainWindow())
+  tray.on('double-click', () => showMainWindow())
 }
 
 type TransferProg = (bytesDone: number, bytesTotal: number, filesDone?: number, filesTotal?: number) => void
@@ -258,14 +399,14 @@ async function downloadAll(
   return { files, bytes }
 }
 
-function transferProgressSender(sender: WebContents, token: number | undefined): TransferProg | undefined {
+function transferProgressSender(client: RpcClient, token: number | undefined): TransferProg | undefined {
   if (token === undefined) return undefined
   let last = 0
   return (bytesDone, bytesTotal, filesDone = 0, filesTotal = 0): void => {
     const now = Date.now()
-    if (sender.isDestroyed() || (now - last < 50 && bytesDone < bytesTotal && filesDone < filesTotal)) return
+    if (client.destroyed() || (now - last < 50 && bytesDone < bytesTotal && filesDone < filesTotal)) return
     last = now
-    sender.send('files:transferProgress', token, { bytesDone, bytesTotal, filesDone, filesTotal })
+    client.send('files:transferProgress', token, { bytesDone, bytesTotal, filesDone, filesTotal })
   }
 }
 
@@ -301,6 +442,186 @@ function requireUnlocked(): void {
   if (!isUnlocked()) throw new Error('App is locked')
 }
 
+function webTempDir(): string {
+  const dir = path.join(app.getPath('temp'), 'corral-web')
+  fs.mkdirSync(dir, { recursive: true })
+  return dir
+}
+
+function crc32(buf: Buffer): number {
+  let c = ~0
+  for (let i = 0; i < buf.length; i++) {
+    c ^= buf[i]
+    for (let k = 0; k < 8; k++) c = (c >>> 1) ^ (0xedb88320 & -(c & 1))
+  }
+  return ~c >>> 0
+}
+
+/** Uncompressed ZIP of a downloaded folder, for Chrome downloads. */
+function zipFolder(root: string, folderName: string): Buffer {
+  const files: { name: string; data: Buffer }[] = []
+  const walk = (dir: string, prefix: string): void => {
+    const names = fs.readdirSync(dir)
+    if (prefix) files.push({ name: `${prefix.replace(/\\/g, '/')}/`, data: Buffer.alloc(0) })
+    for (const name of names) {
+      const full = path.join(dir, name)
+      const rel = prefix ? `${prefix}/${name}` : name
+      if (fs.statSync(full).isDirectory()) walk(full, rel)
+      else files.push({ name: rel.replace(/\\/g, '/'), data: fs.readFileSync(full) })
+    }
+  }
+  walk(root, folderName)
+  const locals: Buffer[] = []
+  const centrals: Buffer[] = []
+  let offset = 0
+  for (const file of files) {
+    const name = Buffer.from(file.name, 'utf8')
+    const crc = crc32(file.data)
+    const local = Buffer.alloc(30)
+    local.writeUInt32LE(0x04034b50, 0)
+    local.writeUInt16LE(20, 4)
+    local.writeUInt16LE(0x0800, 6)
+    local.writeUInt32LE(crc, 14)
+    local.writeUInt32LE(file.data.length, 18)
+    local.writeUInt32LE(file.data.length, 22)
+    local.writeUInt16LE(name.length, 26)
+    const localFull = Buffer.concat([local, name, file.data])
+    locals.push(localFull)
+    const central = Buffer.alloc(46)
+    central.writeUInt32LE(0x02014b50, 0)
+    central.writeUInt16LE(20, 4)
+    central.writeUInt16LE(20, 6)
+    central.writeUInt16LE(0x0800, 8)
+    central.writeUInt32LE(crc, 16)
+    central.writeUInt32LE(file.data.length, 20)
+    central.writeUInt32LE(file.data.length, 24)
+    central.writeUInt16LE(name.length, 28)
+    central.writeUInt32LE(offset, 42)
+    centrals.push(Buffer.concat([central, name]))
+    offset += localFull.length
+  }
+  const centralDir = Buffer.concat(centrals)
+  const end = Buffer.alloc(22)
+  end.writeUInt32LE(0x06054b50, 0)
+  end.writeUInt16LE(files.length, 8)
+  end.writeUInt16LE(files.length, 10)
+  end.writeUInt32LE(centralDir.length, 12)
+  end.writeUInt32LE(offset, 16)
+  return Buffer.concat([...locals, centralDir, end])
+}
+
+function safeUploadRel(raw: string): string {
+  const parts = raw.replace(/\\/g, '/').split('/').filter((p) => p && p !== '.' && p !== '..')
+  return parts.join('/')
+}
+
+async function webDownloadFiles(deviceId: string, remotePaths: string[]): Promise<{ name: string; data: Buffer; mime: string }> {
+  requireUnlocked()
+  const paths = remotePaths.map((p) => p.trim()).filter(Boolean)
+  if (paths.length === 0) throw new Error('Nothing to download')
+  const tmp = path.join(webTempDir(), randomUUID())
+  fs.mkdirSync(tmp, { recursive: true })
+  try {
+    for (const remotePath of paths) {
+      await manager.withSftp(deviceId, (sftp) => download(sftp, sftpPath(remotePath), tmp, () => {}))
+    }
+    if (paths.length === 1) {
+      const name = path.posix.basename(paths[0].replace(/\/+$/, '')) || 'download'
+      const local = path.join(tmp, name)
+      if (!fs.existsSync(local)) throw new Error(`${name} was not downloaded`)
+      if (fs.statSync(local).isDirectory()) {
+        return { name: `${name}.zip`, data: zipFolder(local, name), mime: 'application/zip' }
+      }
+      return { name, data: fs.readFileSync(local), mime: 'application/octet-stream' }
+    }
+    return { name: 'download.zip', data: zipFolder(tmp, ''), mime: 'application/zip' }
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true })
+  }
+}
+
+async function webUploadFiles(
+  deviceId: string,
+  remoteDir: string,
+  files: { name: string; data: Buffer }[]
+): Promise<{ files: number; bytes: number }> {
+  requireUnlocked()
+  const tmp = path.join(webTempDir(), randomUUID())
+  fs.mkdirSync(tmp, { recursive: true })
+  try {
+    const tops = new Set<string>()
+    for (const file of files) {
+      const folder = file.name.endsWith('/')
+      const rel = safeUploadRel(file.name)
+      if (!rel) continue
+      const local = path.join(tmp, ...rel.split('/'))
+      if (folder) fs.mkdirSync(local, { recursive: true })
+      else {
+        fs.mkdirSync(path.dirname(local), { recursive: true })
+        fs.writeFileSync(local, file.data)
+      }
+      tops.add(rel.split('/')[0])
+    }
+    let count = 0
+    let bytes = 0
+    for (const top of tops) {
+      const t = await manager.withSftp(deviceId, (sftp) => upload(sftp, path.join(tmp, top), sftpPath(remoteDir), () => {}))
+      count += t.files
+      bytes += t.bytes
+    }
+    return { files: count, bytes }
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true })
+  }
+}
+
+function webHost(): WebHost {
+  return {
+    rendererDir: path.join(__dirname, '../renderer'),
+    rendererUrl: process.env['ELECTRON_RENDERER_URL'],
+    vaultExists,
+    isUnlocked,
+    unlock: async (master) => {
+      const ok = await unlockVault(master)
+      if (ok) {
+        start()
+        broadcast('vault:unlocked')
+      }
+      return ok
+    },
+    create: async (master) => {
+      await createVault(master)
+      start()
+      broadcast('vault:unlocked')
+    },
+    verify: (master) => verifyMaster(master),
+    dispatch: async (rpc, channel, args) => {
+      const fn = handlers.get(channel)
+      if (!fn) throw new Error(`Unknown request ${channel}`)
+      if (channel === 'vault:reset') throw new Error('Reset the master password from the Corral app on this PC.')
+      if (channel !== 'vault:state' && channel !== 'vault:lock') requireUnlocked()
+      return fn(webClient(rpc), ...args)
+    },
+    send: (rpc, channel, args) => {
+      senders.get(channel)?.(webClient(rpc), ...args)
+    },
+    onGone: (rpc) => {
+      webClients.get(rpc.id)?.markGone()
+      webClients.delete(rpc.id)
+      manager.closeShellsWhere((s) => ((s as OwnedSink).owner as RpcClient | undefined)?.owner === rpc)
+    },
+    downloadFile: webDownloadFiles,
+    uploadFiles: webUploadFiles,
+    saveUpload: async (name, data) => {
+      requireUnlocked()
+      const safe = path.basename(name).replace(/[<>:"/\\|?*]/g, '_') || 'file'
+      const dest = path.join(webTempDir(), `${randomUUID()}-${safe}`)
+      fs.writeFileSync(dest, data)
+      return dest
+    }
+  }
+}
+
 function lock(): void {
   expertGranted = false
   campaigns.stopAll()
@@ -309,16 +630,18 @@ function lock(): void {
   checks.stop()
   lockVault()
   broadcast('vault:locked')
+  // Close Chrome sockets after this turn so the vault:lock reply can still be sent.
+  setImmediate(() => clearWebSessions())
 }
 
 function registerIpc(): void {
-  ipcMain.handle('vault:state', (): VaultState => ({ exists: vaultExists(), unlocked: isUnlocked() }))
-  ipcMain.handle('vault:create', async (_e, master: string) => {
+  handle('vault:state', (): VaultState => ({ exists: vaultExists(), unlocked: isUnlocked() }))
+  handle('vault:create', async (_e, master: string) => {
     await createVault(master)
     start()
     broadcast('vault:unlocked')
   })
-  ipcMain.handle('vault:unlock', async (_e, master: string) => {
+  handle('vault:unlock', async (_e, master: string) => {
     const ok = await unlockVault(master)
     if (ok) {
       start()
@@ -326,25 +649,25 @@ function registerIpc(): void {
     }
     return ok
   })
-  ipcMain.handle('vault:lock', () => lock())
-  ipcMain.handle('vault:change', (_e, current: string, next: string) => {
+  handle('vault:lock', () => lock())
+  handle('vault:change', (_e, current: string, next: string) => {
     requireUnlocked()
     return changeMaster(current, next)
   })
-  ipcMain.handle('vault:verify', async (_e, master: string) => {
+  handle('vault:verify', async (_e, master: string) => {
     requireUnlocked()
     const ok = await verifyMaster(master)
     expertGranted = ok
     return ok
   })
-  ipcMain.handle('vault:reset', () => {
+  handle('vault:reset', () => {
     lock()
     resetVault()
   })
 
-  ipcMain.handle('config:get', () => getPublicConfig())
+  handle('config:get', () => getPublicConfig())
 
-  ipcMain.handle('config:save', (_e, request: AppConfig) => {
+  handle('config:save', async (_e, request: AppConfig) => {
     requireUnlocked()
     if ((request.expertMode || request.developerMode) && !getPublicConfig().expertMode) {
       if (!expertGranted) throw new Error('Enter the master password to turn on expert mode.')
@@ -360,15 +683,21 @@ function registerIpc(): void {
     configure(saved)
     manager.apply(saved, changed)
     if (!saved.developerMode) void stopMocks()
+    try {
+      await applyWebServer(saved.webServer, saved.webPort, webHost())
+    } catch (err) {
+      broadcast('config:update', saved)
+      throw err
+    }
     broadcast('config:update', saved)
     return saved
   })
 
-  ipcMain.handle('files:list', (_e, id: string, dir: string) => {
+  handle('files:list', (_e, id: string, dir: string) => {
     requireUnlocked()
     return manager.withSftp(id, (sftp) => listDir(sftp, dir))
   })
-  ipcMain.handle('files:download', async (e, id: string, remotePaths: string[], token?: number) => {
+  handle('files:download', async (e, id: string, remotePaths: string[], token?: number) => {
     requireUnlocked()
     const res = await openDialog(e, {
       title: remotePaths.length === 1 ? `Save ${path.posix.basename(remotePaths[0])} into folder` : `Save ${remotePaths.length} items into folder`,
@@ -376,22 +705,24 @@ function registerIpc(): void {
     })
     if (res.canceled || !res.filePaths[0]) return null
     const dir = res.filePaths[0]
-    const t = await downloadAll(id, remotePaths, dir, transferProgressSender(e.sender, token))
+    const t = await downloadAll(id, remotePaths, dir, transferProgressSender(e, token))
     return { dir, ...t }
   })
-  ipcMain.handle('files:drag', async (e, id: string, remotePaths: string[], token?: number) => {
+  handle('files:drag', async (e, id: string, remotePaths: string[], token?: number) => {
     requireUnlocked()
+    const sender = contentsOf(e)
+    if (!sender) throw new Error('Drag files from the Corral app on this PC.')
     const dir = path.join(dragRoot(), randomUUID())
-    await downloadAll(id, remotePaths, dir, transferProgressSender(e.sender, token))
+    await downloadAll(id, remotePaths, dir, transferProgressSender(e, token))
     const files = remotePaths.map((p) => path.join(dir, path.posix.basename(p)))
     const icon = await app.getFileIcon(files[0]).catch(() => null)
-    e.sender.startDrag({ file: files[0], files, icon: icon && !icon.isEmpty() ? icon : fallbackDragIcon() })
+    sender.startDrag({ file: files[0], files, icon: icon && !icon.isEmpty() ? icon : fallbackDragIcon() })
   })
-  ipcMain.handle('files:rename', (_e, id: string, from: string, to: string) => {
+  handle('files:rename', (_e, id: string, from: string, to: string) => {
     requireUnlocked()
     return manager.withSftp(id, (sftp) => renameRemote(sftp, from, to))
   })
-  ipcMain.handle('files:remove', async (_e, id: string, remotePaths: string[]) => {
+  handle('files:remove', async (_e, id: string, remotePaths: string[]) => {
     requireUnlocked()
     const paths = [...new Set(remotePaths.map((p) => p.trim()).filter(Boolean))]
     if (paths.length === 0) return
@@ -399,22 +730,22 @@ function registerIpc(): void {
       for (const p of paths) await removeRemote(sftp, sftpPath(p))
     })
   })
-  ipcMain.handle('files:read', (e, id: string, p: string, maxBytes: number, token?: number) => {
+  handle('files:read', (e, id: string, p: string, maxBytes: number, token?: number) => {
     requireUnlocked()
     let last = 0
     const progress = (done: number, total: number): void => {
       const now = Date.now()
-      if (token === undefined || e.sender.isDestroyed() || (now - last < 50 && done < total)) return
+      if (token === undefined || e.destroyed() || (now - last < 50 && done < total)) return
       last = now
-      e.sender.send('files:readProgress', token, done, total)
+      e.send('files:readProgress', token, done, total)
     }
     return manager.withSftp(id, (sftp) => readHead(sftp, p, maxBytes, progress))
   })
-  ipcMain.handle('files:write', (_e, id: string, p: string, data: Uint8Array, expectMtime?: number) => {
+  handle('files:write', (_e, id: string, p: string, data: Uint8Array, expectMtime?: number) => {
     requireUnlocked()
     return manager.withSftp(id, (sftp) => writeRemote(sftp, p, data, expectMtime))
   })
-  ipcMain.handle('files:upload', async (e, id: string, remoteDir: string, localPaths?: string[], token?: number) => {
+  handle('files:upload', async (e, id: string, remoteDir: string, localPaths?: string[], token?: number) => {
     requireUnlocked()
     let paths = localPaths
     if (!paths) {
@@ -425,7 +756,7 @@ function registerIpc(): void {
       if (res.canceled) return null
       paths = res.filePaths
     }
-    const onProgress = transferProgressSender(e.sender, token)
+    const onProgress = transferProgressSender(e, token)
     let files = 0
     let bytes = 0
     for (const p of paths) {
@@ -441,8 +772,8 @@ function registerIpc(): void {
     return { files, bytes }
   })
 
-  ipcMain.handle('mocks:status', () => mockStatus())
-  ipcMain.handle('mocks:start', async (_e, count: number, port: number, password: string) => {
+  handle('mocks:status', () => mockStatus())
+  handle('mocks:start', async (_e, count: number, port: number, password: string) => {
     requireUnlocked()
     await stopMocks()
     const n = Math.min(30, Math.max(1, Math.round(count)))
@@ -457,49 +788,49 @@ function registerIpc(): void {
     mocks = { ...started, password }
     return mockStatus()
   })
-  ipcMain.handle('mocks:stop', async () => {
+  handle('mocks:stop', async () => {
     await stopMocks()
     return mockStatus()
   })
 
-  ipcMain.handle('checks:all', () => checks.all())
-  ipcMain.handle('checks:run', (_e, id?: string) => {
+  handle('checks:all', () => checks.all())
+  handle('checks:run', (_e, id?: string) => {
     requireUnlocked()
     return id ? checks.runDevice(id) : checks.runAll()
   })
-  ipcMain.handle('checks:probe', (_e, id: string, check: CoreCheck) => {
+  handle('checks:probe', (_e, id: string, check: CoreCheck) => {
     requireUnlocked()
     return checks.probe(id, check)
   })
-  ipcMain.handle('checks:test', (_e, id: string, check: CoreCheck) => {
+  handle('checks:test', (_e, id: string, check: CoreCheck) => {
     requireUnlocked()
     return checks.test(id, check)
   })
 
-  ipcMain.handle('actions:all', () => actions.all())
-  ipcMain.handle('actions:run', (_e, deviceId: string, actionId: string, params?: Record<string, string>) => {
+  handle('actions:all', () => actions.all())
+  handle('actions:run', (_e, deviceId: string, actionId: string, params?: Record<string, string>) => {
     requireUnlocked()
     actions.run(deviceId, actionId, params ?? {})
   })
-  ipcMain.handle('actions:test', (_e, deviceId: string, action: Action, params?: Record<string, string>) => {
+  handle('actions:test', (_e, deviceId: string, action: Action, params?: Record<string, string>) => {
     requireUnlocked()
     return actions.test(deviceId, action, params ?? {})
   })
-  ipcMain.handle('actions:stop', (_e, runId: string) => actions.stop(runId))
-  ipcMain.handle('functions:test', (_e, deviceId: string, fn: JsFunction, args: Record<string, string>, strict?: boolean) => {
+  handle('actions:stop', (_e, runId: string) => actions.stop(runId))
+  handle('functions:test', (_e, deviceId: string, fn: JsFunction, args: Record<string, string>, strict?: boolean) => {
     requireUnlocked()
     return functions.test(deviceId, fn, args ?? {}, !!strict)
   })
-  ipcMain.handle('history:get', (_e, kind: UsageKind, id: string) => {
+  handle('history:get', (_e, kind: UsageKind, id: string) => {
     requireUnlocked()
     return history.get(kind, id)
   })
 
-  ipcMain.handle('campaigns:all', () => {
+  handle('campaigns:all', () => {
     requireUnlocked()
     return campaigns.all()
   })
-  ipcMain.handle('campaigns:save', (_e, list: Campaign[]) => {
+  handle('campaigns:save', (_e, list: Campaign[]) => {
     requireUnlocked()
     const saved = campaigns.save(list)
     broadcast('campaigns:saved', saved)
@@ -507,14 +838,14 @@ function registerIpc(): void {
   })
 
   /** While dragging a device tab: stay / merge / detach under the cursor (also highlights the merge target). */
-  ipcMain.handle('tabs:target', (e): TabDropKind => {
-    const source = windowOf(e)
+  handle('tabs:target', (e): TabDropKind => {
+    const source = e.window()
     if (!source) return 'stay'
     const { kind, target } = dropKind(source)
     setMergeHighlight(kind === 'merge' ? (target ?? null) : null)
     return kind
   })
-  ipcMain.handle('tabs:dragEnd', () => setMergeHighlight(null))
+  handle('tabs:dragEnd', () => setMergeHighlight(null))
 
   const asFileTab = (file: FileTab | { id?: string; deviceId?: string; path?: string; name?: string; size?: number; snapshot?: FileTab['snapshot']; epoch?: number }): FileTab | null => {
     if (!file || typeof file.deviceId !== 'string' || typeof file.path !== 'string' || typeof file.name !== 'string') return null
@@ -529,34 +860,31 @@ function registerIpc(): void {
     }
   }
 
-  ipcMain.handle('files:takeSeed', (e, token: string): FileTab[] | null => {
+  handle('files:takeSeed', (e, token: string): FileTab[] | null => {
     // Keep the seed until the window closes — React Strict Mode remounts and takes twice.
-    const fromContents = pendingFileSeedsByContents.get(e.sender)
+    const sender = contentsOf(e)
+    const fromContents = sender ? pendingFileSeedsByContents.get(sender) : undefined
     if (fromContents) return fromContents.files
     if (typeof token !== 'string' || !token) return null
     return pendingFileSeeds.get(token)?.files ?? null
   })
 
   /** Drop a dragged device tab: merge into another window under the cursor, or open a new one (no home tab). */
-  ipcMain.handle('tabs:drop', (e, deviceId: string, park?: DeviceTabPark): 'stay' | 'moved' | 'detached' => {
+  handle('tabs:drop', (e, tabId: string, park?: DeviceTabPark): 'stay' | 'moved' | 'detached' => {
     requireUnlocked()
     setMergeHighlight(null)
-    const source = windowOf(e)
-    if (!source || typeof deviceId !== 'string' || !deviceId) return 'stay'
+    const source = e.window()
+    if (!source || typeof tabId !== 'string' || !tabId) return 'stay'
+    const deviceId = park?.deviceId || tabId
     const { kind, target } = dropKind(source)
     if (kind === 'stay') return 'stay'
 
-    const packed: DeviceTabPark | undefined =
-      park && park.deviceId === deviceId
-        ? park
-        : park
-          ? { ...park, deviceId }
-          : undefined
-    if (packed?.shellSessionId) manager.parkShell(packed.shellSessionId)
+    const packed: DeviceTabPark = { ...park, deviceId, tabId }
+    if (packed.shellSessionId) manager.parkShell(packed.shellSessionId)
 
     if (kind === 'merge' && target) {
-      if (packed) pendingDeviceParks.set(deviceId, packed)
-      target.webContents.send('tabs:accept', deviceId, packed)
+      pendingDeviceParks.set(tabId, packed)
+      target.webContents.send('tabs:accept', tabId, packed)
       if (target.isMinimized()) target.restore()
       target.focus()
       return 'moved'
@@ -571,10 +899,10 @@ function registerIpc(): void {
     const x = Math.min(Math.max(work.x, point.x - 120), work.x + work.width - Math.min(width, 400))
     const y = Math.min(Math.max(work.y, point.y - 20), work.y + work.height - Math.min(height, 300))
     createWindow({
-      tabs: [deviceId],
-      activeTab: deviceId,
+      tabs: [tabToken(tabId, deviceId)],
+      activeTab: tabId,
       home: false,
-      deviceParks: packed ? [packed] : undefined,
+      deviceParks: [packed],
       x,
       y,
       width,
@@ -583,17 +911,20 @@ function registerIpc(): void {
     return 'detached'
   })
 
-  ipcMain.handle('tabs:takeDevicePark', (e, deviceId: string): DeviceTabPark | null => {
-    if (typeof deviceId !== 'string' || !deviceId) return null
-    const fromContents = pendingDeviceParksByContents.get(e.sender)?.find((p) => p.deviceId === deviceId)
+  handle('tabs:takeDevicePark', (e, tabId: string): DeviceTabPark | null => {
+    if (typeof tabId !== 'string' || !tabId) return null
+    const sender = contentsOf(e)
+    const fromContents = sender
+      ? pendingDeviceParksByContents.get(sender)?.find((p) => parkKey(p) === tabId)
+      : undefined
     if (fromContents) return fromContents
-    const park = pendingDeviceParks.get(deviceId) ?? null
-    if (park) pendingDeviceParks.delete(deviceId)
+    const park = pendingDeviceParks.get(tabId) ?? null
+    if (park) pendingDeviceParks.delete(tabId)
     return park
   })
 
   /** Drop a dragged file tab: merge into another window, or open a new one (no home tab). */
-  ipcMain.handle(
+  handle(
     'tabs:dropFile',
     (
       e,
@@ -609,7 +940,7 @@ function registerIpc(): void {
     ): 'stay' | 'moved' | 'detached' => {
     requireUnlocked()
     setMergeHighlight(null)
-    const source = windowOf(e)
+    const source = e.window()
     const tab = asFileTab(raw)
     if (!source || !tab) return 'stay'
     const { kind, target } = dropKind(source)
@@ -635,11 +966,11 @@ function registerIpc(): void {
   })
 
   /** Open a file viewer as a tab in a new window (no home tab). */
-  ipcMain.handle('files:popOut', (e, file: { deviceId?: string; path?: string; name?: string; size?: number }) => {
+  handle('files:popOut', (e, file: { deviceId?: string; path?: string; name?: string; size?: number }) => {
     requireUnlocked()
     const tab = asFileTab(file)
     if (!tab) throw new Error('Invalid file')
-    const source = windowOf(e)
+    const source = e.window()
     const from = source?.getBounds() ?? { x: 80, y: 80, width: 1100, height: 800 }
     const display = screen.getDisplayNearestPoint({ x: from.x, y: from.y })
     const work = display.workArea
@@ -650,61 +981,61 @@ function registerIpc(): void {
     createWindow({ home: false, files: [tab], activeFile: tab.id, x, y, width, height }).focus()
   })
 
-  ipcMain.handle('campaigns:run', (_e, target: CampaignCells) => {
+  handle('campaigns:run', (_e, target: CampaignCells) => {
     requireUnlocked()
     campaigns.run(target)
   })
-  ipcMain.handle('campaigns:fix', (_e, target: CampaignCells, params?: Record<string, string>) => {
+  handle('campaigns:fix', (_e, target: CampaignCells, params?: Record<string, string>) => {
     requireUnlocked()
     campaigns.fix(target, params ?? {})
   })
-  ipcMain.handle('campaigns:stop', (_e, id: string, tableId: string) => campaigns.stop(id, tableId))
-  ipcMain.handle('campaigns:clear', (_e, id: string, tableId: string, cells?: CampaignCells['cells']) => {
+  handle('campaigns:stop', (_e, id: string, tableId: string) => campaigns.stop(id, tableId))
+  handle('campaigns:clear', (_e, id: string, tableId: string, cells?: CampaignCells['cells']) => {
     requireUnlocked()
     campaigns.clear(id, tableId, cells)
   })
 
-  ipcMain.handle('status:all', () => manager.statuses())
-  ipcMain.handle('device:exec', (_e, id: string, command: string, sudo?: boolean) => manager.exec(id, command, sudo))
-  ipcMain.handle('device:forgetHostKey', (_e, id: string) => manager.forgetHostKey(id))
+  handle('status:all', () => manager.statuses())
+  handle('device:exec', (_e, id: string, command: string, sudo?: boolean) => manager.exec(id, command, sudo))
+  handle('device:forgetHostKey', (_e, id: string) => manager.forgetHostKey(id))
 
-  ipcMain.handle('shell:open', (e, id: string, cols: number, rows: number) => {
-    const owner = e.sender
+  handle('shell:open', (e, id: string, cols: number, rows: number) => {
+    const owner = e
     let sessionId = ''
     const sink: OwnedSink = {
       owner,
-      onData: (data) => !owner.isDestroyed() && owner.send('shell:data', sessionId, data),
-      onExit: (reason) => !owner.isDestroyed() && owner.send('shell:exit', sessionId, reason)
+      onData: (data) => !owner.destroyed() && owner.send('shell:data', sessionId, data),
+      onExit: (reason) => !owner.destroyed() && owner.send('shell:exit', sessionId, reason)
     }
     return manager.openShell(id, cols, rows, sink).then((sid) => (sessionId = sid))
   })
-  ipcMain.handle('shell:park', (_e, sid: string, epoch?: number) => manager.parkShell(sid, epoch))
-  ipcMain.handle('shell:adopt', (e, sid: string, cols: number, rows: number) => {
-    const owner = e.sender
+  handle('shell:park', (_e, sid: string, epoch?: number) => manager.parkShell(sid, epoch))
+  handle('shell:adopt', (e, sid: string, cols: number, rows: number) => {
+    const owner = e
     const sink: OwnedSink = {
       owner,
-      onData: (data) => !owner.isDestroyed() && owner.send('shell:data', sid, data),
-      onExit: (reason) => !owner.isDestroyed() && owner.send('shell:exit', sid, reason)
+      onData: (data) => !owner.destroyed() && owner.send('shell:data', sid, data),
+      onExit: (reason) => !owner.destroyed() && owner.send('shell:exit', sid, reason)
     }
     const epoch = manager.adoptShell(sid, sink)
     if (epoch) manager.resizeShell(sid, cols, rows)
     return epoch
   })
-  ipcMain.handle('shell:has', (_e, sid: string) => manager.hasShell(sid))
-  ipcMain.handle('shell:closeParked', (_e, sid: string) => manager.closeParkedShell(sid))
-  ipcMain.on('shell:write', (_e, sid: string, data: string) => manager.writeShell(sid, data))
-  ipcMain.on('shell:resize', (_e, sid: string, cols: number, rows: number) => manager.resizeShell(sid, cols, rows))
+  handle('shell:has', (_e, sid: string) => manager.hasShell(sid))
+  handle('shell:closeParked', (_e, sid: string) => manager.closeParkedShell(sid))
+  onSend('shell:write', (_e, sid: string, data: string) => manager.writeShell(sid, data))
+  onSend('shell:resize', (_e, sid: string, cols: number, rows: number) => manager.resizeShell(sid, cols, rows))
   // invoke (not send) so unmount can await and Strict Mode remount won't race a late close.
-  ipcMain.handle('shell:close', (e, sid: string) => manager.closeShell(sid, { owner: e.sender }))
+  handle('shell:close', (e, sid: string) => manager.closeShell(sid, { owner: e }))
 
-  ipcMain.handle('app:openConfigFolder', () => shell.openPath(configDir()))
-  ipcMain.handle('app:checksFilePath', () => checksFilePath())
-  ipcMain.handle('app:showChecksFile', () => {
+  handle('app:openConfigFolder', () => shell.openPath(configDir()))
+  handle('app:checksFilePath', () => checksFilePath())
+  handle('app:showChecksFile', () => {
     const file = checksFilePath()
     if (fs.existsSync(file)) shell.showItemInFolder(file)
     else void shell.openPath(path.dirname(file))
   })
-  ipcMain.handle('app:pickKeyFile', async (e) => {
+  handle('app:pickKeyFile', async (e) => {
     const res = await openDialog(e, {
       title: 'Select SSH private key',
       defaultPath: path.join(app.getPath('home'), '.ssh'),
@@ -712,20 +1043,20 @@ function registerIpc(): void {
     })
     return res.canceled ? null : res.filePaths[0]
   })
-  ipcMain.handle('app:openLocalPath', async (_e, p: string) => {
+  handle('app:openLocalPath', async (_e, p: string) => {
     const error = await shell.openPath(p)
     if (error) throw new Error(error)
   })
-  ipcMain.handle('app:pickLocalPath', async (e, mode: 'file' | 'folder') => {
+  handle('app:pickLocalPath', async (e, mode: 'file' | 'folder') => {
     const res = await openDialog(e, {
       title: mode === 'file' ? 'Select a file' : 'Select a folder',
       properties: [mode === 'file' ? 'openFile' : 'openDirectory', 'createDirectory']
     })
     return res.canceled ? null : res.filePaths[0]
   })
-  ipcMain.handle('catalog:export', async (e) => {
+  handle('catalog:export', async (e) => {
     requireUnlocked()
-    const win = BrowserWindow.fromWebContents(e.sender)
+    const win = e.window()
     const options = {
       title: 'Export programs, checks and actions',
       defaultPath: 'corral-catalog.json',
@@ -737,7 +1068,7 @@ function registerIpc(): void {
     fs.writeFileSync(res.filePath, catalogExportJson(cfg), 'utf-8')
     return res.filePath
   })
-  ipcMain.handle('catalog:read', async (e) => {
+  handle('catalog:read', async (e) => {
     requireUnlocked()
     const res = await openDialog(e, {
       title: 'Import programs, checks and actions',
@@ -748,6 +1079,11 @@ function registerIpc(): void {
     const file = res.filePaths[0]
     return { name: path.basename(file), text: fs.readFileSync(file, 'utf-8') }
   })
+  handle('catalog:exportText', () => {
+    requireUnlocked()
+    return catalogExportJson(getPublicConfig())
+  })
+  handle('web:status', () => webStatus())
 }
 
 app.setName(APP_NAME)
@@ -756,12 +1092,7 @@ useDataDir()
 if (!app.requestSingleInstanceLock()) {
   app.quit()
 } else {
-  app.on('second-instance', () => {
-    const win = [...windows][0]
-    if (!win) return
-    if (win.isMinimized()) win.restore()
-    win.focus()
-  })
+  app.on('second-instance', () => showMainWindow())
 
   void app.whenReady().then(() => {
     try {
@@ -777,17 +1108,30 @@ if (!app.requestSingleInstanceLock()) {
       return
     }
     registerIpc()
+    ensureTray()
     createWindow()
+    const config = getPublicConfig()
+    if (config.webServer) {
+      void applyWebServer(true, config.webPort, webHost()).catch((err) => {
+        console.error('Web server:', (err as Error).message)
+      })
+    }
   })
 
-  app.on('window-all-closed', () => {
+  // Closing the main window hides it. The process stays for the tray and the web server.
+  app.on('window-all-closed', () => undefined)
+  app.on('before-quit', () => {
+    quitting = true
     lock()
-    app.quit()
   })
   app.on('will-quit', () => {
+    tray?.destroy()
+    tray = null
     history.flush()
     campaigns.flush()
     void stopMocks()
+    void stopWebServer()
     fs.rmSync(path.join(app.getPath('temp'), 'corral-drag'), { recursive: true, force: true })
+    fs.rmSync(path.join(app.getPath('temp'), 'corral-web'), { recursive: true, force: true })
   })
 }

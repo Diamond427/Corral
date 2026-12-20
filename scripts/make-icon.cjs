@@ -1,4 +1,5 @@
-// Renders the app icon into build/icon.ico (16–256 px) and build/icon.png (512 px).
+// Renders the app icon into build/icon.ico (16–256 px) and build/icon.png (512 px),
+// and copies them to src/renderer/public for the Chrome tab.
 // Run: npx electron scripts/make-icon.cjs
 const { app, BrowserWindow } = require('electron')
 const fs = require('node:fs')
@@ -83,6 +84,11 @@ app.whenReady().then(async () => {
   fs.writeFileSync(path.join(out, 'icon.ico'), ico(images))
   fs.writeFileSync(path.join(out, 'icon.png'), await render(win, 512))
   fs.writeFileSync(path.join(out, 'icon.svg'), svg(false))
-  console.log(`wrote ${out}\\icon.ico, icon.png, icon.svg`)
+  const web = path.join(__dirname, '..', 'src', 'renderer', 'public')
+  fs.mkdirSync(web, { recursive: true })
+  fs.copyFileSync(path.join(out, 'icon.ico'), path.join(web, 'favicon.ico'))
+  fs.copyFileSync(path.join(out, 'icon.png'), path.join(web, 'icon.png'))
+  fs.copyFileSync(path.join(out, 'icon.svg'), path.join(web, 'icon.svg'))
+  console.log(`wrote ${out}\\icon.ico, icon.png, icon.svg and the Chrome tab icons in ${web}`)
   app.quit()
 })

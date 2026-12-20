@@ -30,9 +30,11 @@ interface Props {
   /** Remove the tab after it was moved to another window or detached into a new one. */
   onDetach?: (id: string) => void
   /** Snapshot device-tab state (shell, files, preview) right before the drop. */
-  onParkDevice?: (deviceId: string) => DeviceTabPark | undefined
+  onParkDevice?: (tabId: string) => DeviceTabPark | undefined
   /** Fresh FileTab (with live editor snapshot) right before the drop. */
   onParkFile?: (fileId: string) => FileTab | undefined
+  /** Open another tab of the same device in this window. */
+  onDuplicate?: (tabId: string) => void
 }
 
 const DRAG_PX = 8
@@ -55,17 +57,32 @@ export default function TitleBar({
   onClose,
   onDetach,
   onParkDevice,
-  onParkFile
+  onParkFile,
+  onDuplicate
 }: Props): React.JSX.Element {
   const locked = tabs === undefined
   const [draggingId, setDraggingId] = useState<string | null>(null)
   const [hint, setHint] = useState<DropHint>('stay')
   const [ghost, setGhost] = useState<{ x: number; y: number } | null>(null)
   const [mergeTarget, setMergeTarget] = useState(false)
+  const [menu, setMenu] = useState<{ id: string; x: number; y: number } | null>(null)
   const drag = useRef<{ id: string; x: number; y: number; moved: boolean } | null>(null)
   const previewAt = useRef(0)
 
   useEffect(() => api.onTabHighlight(setMergeTarget), [])
+
+  useEffect(() => {
+    if (!menu) return
+    const close = (): void => setMenu(null)
+    window.addEventListener('mousedown', close)
+    window.addEventListener('blur', close)
+    window.addEventListener('resize', close)
+    return () => {
+      window.removeEventListener('mousedown', close)
+      window.removeEventListener('blur', close)
+      window.removeEventListener('resize', close)
+    }
+  }, [menu])
 
   const clearDrag = (): void => {
     setDraggingId(null)
@@ -130,6 +147,12 @@ export default function TitleBar({
               }
               onMouseDown={(e) => e.button === 1 && e.preventDefault()}
               onMouseUp={(e) => e.button === 1 && onClose?.(t.id)}
+              onContextMenu={(e) => {
+                if (file) return
+                e.preventDefault()
+                e.stopPropagation()
+                setMenu({ id: t.id, x: e.clientX, y: e.clientY })
+              }}
               onPointerDown={(e) => {
                 if (e.button !== 0) return
                 e.currentTarget.setPointerCapture(e.pointerId)
@@ -189,6 +212,30 @@ export default function TitleBar({
           <span className="sep" />
           <span className="dot offline" /> {offline}
           <span className="summary-label">not online</span>
+        </div>
+      )}
+      {menu && (
+        <div
+          className="context-menu"
+          style={{ left: Math.min(menu.x, window.innerWidth - 180), top: Math.min(menu.y, window.innerHeight - 90) }}
+          onMouseDown={(e) => e.stopPropagation()}
+        >
+          <button
+            onClick={() => {
+              onDuplicate?.(menu.id)
+              setMenu(null)
+            }}
+          >
+            Duplicate
+          </button>
+          <button
+            onClick={() => {
+              onClose?.(menu.id)
+              setMenu(null)
+            }}
+          >
+            Close
+          </button>
         </div>
       )}
       {dragging && ghost && (

@@ -47,8 +47,20 @@ const hiddenDevices = (config: AppConfig | null): AppConfig['devices'] =>
  * (`#home=0&tabs=…&active=…`) or popping a file viewer (`#home=0&fileSeed=…`).
  * Only the first window keeps the home tab. File content is fetched via `takeFileSeed`.
  */
+/** A device tab. The first tab of a device uses the device id; a duplicate gets its own id. */
+interface OpenDeviceTab {
+  id: string
+  deviceId: string
+}
+
+function parseTabToken(token: string): OpenDeviceTab {
+  const i = token.indexOf('~')
+  if (i < 0) return { id: token, deviceId: token }
+  return { id: token.slice(0, i), deviceId: token.slice(i + 1) }
+}
+
 function readTabSeed(): {
-  tabs: string[]
+  tabs: OpenDeviceTab[]
   active: string | null
   fileSeed: string | null
   activeFile: string | null
@@ -56,14 +68,18 @@ function readTabSeed(): {
 } {
   const params = new URLSearchParams(location.hash.replace(/^#/, ''))
   const home = params.get('home') !== '0'
-  const tabs = (params.get('tabs') ?? '').split(',').map((s) => s.trim()).filter(Boolean)
+  const tabs = (params.get('tabs') ?? '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean)
+    .map(parseTabToken)
   const active = params.get('active')
   const fileSeed = params.get('fileSeed')
   const activeFile = params.get('activeFile')
   if (location.hash) history.replaceState(null, '', location.pathname + location.search)
   return {
     tabs,
-    active: active && tabs.includes(active) ? active : tabs[0] ?? null,
+    active: active && tabs.some((t) => t.id === active) ? active : tabs[0]?.id ?? null,
     fileSeed,
     activeFile,
     home
@@ -103,8 +119,8 @@ export default function App(): React.JSX.Element {
   const [page, setPage] = useState<Page>('dashboard')
   /** This window shows the home tab; false for windows opened by dragging a device tab out. */
   const hasHome = tabSeed.home
-  /** Device ids open as tabs, in tab order. */
-  const [tabs, setTabs] = useState<string[]>(() => tabSeed.tabs)
+  /** Device tabs open in this window, in tab order. */
+  const [tabs, setTabs] = useState<OpenDeviceTab[]>(() => tabSeed.tabs)
   /** The device tab shown; null: the home tab (home window only), or a file tab is active. */
   const [activeTab, setActiveTab] = useState<string | null>(() => (tabSeed.fileSeed || tabSeed.activeFile ? null : tabSeed.active))
   /** File viewer tabs (popped out of the dialog into their own window). */
@@ -125,7 +141,8 @@ export default function App(): React.JSX.Element {
   fileTabsRef.current = fileTabs
 
   const applyDevicePark = useCallback((park: DeviceTabPark): void => {
-    setDeviceParks((prev) => (prev[park.deviceId] === park ? prev : { ...prev, [park.deviceId]: park }))
+    const key = park.tabId ?? park.deviceId
+    setDeviceParks((prev) => (prev[key] === park ? prev : { ...prev, [key]: park }))
   }, [])
 
   const refreshVault = useCallback(() => void api.vaultState().then(setVault), [])
@@ -160,7 +177,7 @@ export default function App(): React.JSX.Element {
     const offPark = api.onDevicePark((park) => {
       if (!cancelled) applyDevicePark(park)
     })
-    void Promise.all(tabSeed.tabs.map((id) => api.takeDevicePark(id))).then((parks) => {
+    void Promise.all(tabSeed.tabs.map((tab) => api.takeDevicePark(tab.id))).then((parks) => {
       if (cancelled) return
       for (const park of parks) if (park) applyDevicePark(park)
       setParksReady(true)
@@ -209,8 +226,11 @@ export default function App(): React.JSX.Element {
       setConfig(saved)
       const ids = new Set(saved.devices.map((d) => d.id))
       setStatuses((prev) => Object.fromEntries(Object.entries(prev).filter(([id]) => ids.has(id))))
-      setTabs((prev) => prev.filter((id) => ids.has(id)))
-      setActiveTab((t) => (t !== null && !ids.has(t) ? null : t))
+      setTabs((prev) => {
+        const next = prev.filter((tab) => ids.has(tab.deviceId))
+        setActiveTab((t) => (t !== null && !next.some((tab) => tab.id === t) ? null : t))
+        return next
+      })
       setFileTabs((prev) => {
         const next = prev.filter((f) => ids.has(f.deviceId))
         setActiveFile((cur) => (cur && !next.some((f) => f.id === cur) ? next[0]?.id ?? null : cur))
@@ -219,7 +239,8 @@ export default function App(): React.JSX.Element {
     })
     const offAccept = api.onAcceptDeviceTab((id, park) => {
       if (park) applyDevicePark(park)
-      setTabs((prev) => (prev.includes(id) ? prev : [...prev, id]))
+      const deviceId = park?.deviceId ?? id
+      setTabs((prev) => (prev.some((tab) => tab.id === id) ? prev : [...prev, { id, deviceId }]))
       setActiveFile(null)
       setActiveTab(id)
     })
@@ -259,8 +280,11 @@ export default function App(): React.JSX.Element {
   useEffect(() => {
     if (deviceIds === undefined) return
     const ids = new Set(deviceIds.split(','))
-    setTabs((prev) => (prev.every((id) => ids.has(id)) ? prev : prev.filter((id) => ids.has(id))))
-    setActiveTab((t) => (t !== null && !ids.has(t) ? null : t))
+    setTabs((prev) => {
+      const next = prev.every((tab) => ids.has(tab.deviceId)) ? prev : prev.filter((tab) => ids.has(tab.deviceId))
+      setActiveTab((t) => (t !== null && !next.some((tab) => tab.id === t) ? null : t))
+      return next
+    })
     setFileTabs((prev) => {
       if (prev.every((f) => ids.has(f.deviceId))) return prev
       const next = prev.filter((f) => ids.has(f.deviceId))
@@ -269,24 +293,46 @@ export default function App(): React.JSX.Element {
     })
   }, [deviceIds])
 
-  const openTab = (id: string): void => {
-    setTabs((prev) => (prev.includes(id) ? prev : [...prev, id]))
+  const openTab = (deviceId: string): void => {
+    setTabs((prev) => {
+      const existing = prev.find((tab) => tab.deviceId === deviceId)
+      if (existing) {
+        setActiveTab((cur) => (cur && prev.some((tab) => tab.id === cur && tab.deviceId === deviceId) ? cur : existing.id))
+        return prev
+      }
+      setActiveTab(deviceId)
+      return [...prev, { id: deviceId, deviceId }]
+    })
     setActiveFile(null)
-    setActiveTab(id)
   }
 
-  const closeWindowIfEmpty = (deviceRest: string[], fileRest: FileTab[]): void => {
+  const duplicateTab = (tabId: string): void => {
+    const source = tabs.find((tab) => tab.id === tabId)
+    if (!source) return
+    const copy = { id: crypto.randomUUID(), deviceId: source.deviceId }
+    setTabs((prev) => {
+      const i = prev.findIndex((tab) => tab.id === tabId)
+      if (i < 0 || prev.some((tab) => tab.id === copy.id)) return prev
+      const next = prev.slice()
+      next.splice(i + 1, 0, copy)
+      return next
+    })
+    setActiveFile(null)
+    setActiveTab(copy.id)
+  }
+
+  const closeWindowIfEmpty = (deviceRest: OpenDeviceTab[], fileRest: FileTab[]): void => {
     if (!hasHome && deviceRest.length === 0 && fileRest.length === 0) queueMicrotask(() => window.close())
   }
 
   const closeTab = (id: string): void => {
     setTabs((prev) => {
-      const i = prev.indexOf(id)
-      const rest = prev.filter((t) => t !== id)
+      const i = prev.findIndex((tab) => tab.id === id)
+      const rest = prev.filter((tab) => tab.id !== id)
       setFileTabs((files) => {
         setActiveTab((cur) => {
           if (cur !== id) return cur
-          if (rest.length > 0) return rest[Math.min(i, rest.length - 1)]
+          if (rest.length > 0) return rest[Math.min(Math.max(i, 0), rest.length - 1)].id
           if (files.length > 0) {
             setActiveFile(files[files.length - 1].id)
             return null
@@ -314,7 +360,7 @@ export default function App(): React.JSX.Element {
           if (cur !== id) return cur
           if (rest.length > 0) return rest[Math.min(Math.max(i, 0), rest.length - 1)].id
           if (deviceTabs.length > 0) {
-            setActiveTab(deviceTabs[deviceTabs.length - 1])
+            setActiveTab(deviceTabs[deviceTabs.length - 1].id)
             return null
           }
           return null
@@ -356,13 +402,13 @@ export default function App(): React.JSX.Element {
   useEffect(() => {
     if (hasHome) return
     if (activeFile && fileTabs.some((f) => f.id === activeFile)) return
-    if (fileTabs.length > 0 && (activeTab === null || !tabs.includes(activeTab ?? ''))) {
+    if (fileTabs.length > 0 && (activeTab === null || !tabs.some((tab) => tab.id === activeTab))) {
       setActiveFile(fileTabs[0].id)
       setActiveTab(null)
       return
     }
     if (tabs.length === 0) return
-    if (activeTab === null || !tabs.includes(activeTab)) setActiveTab(tabs[0])
+    if (activeTab === null || !tabs.some((tab) => tab.id === activeTab)) setActiveTab(tabs[0].id)
   }, [hasHome, tabs, activeTab, fileTabs, activeFile])
 
   useEffect(() => {
@@ -373,7 +419,7 @@ export default function App(): React.JSX.Element {
       e.preventDefault()
       e.stopPropagation()
       const fileIds = fileTabs.map((f) => f.id)
-      const order: (string | null)[] = hasHome ? [null, ...tabs, ...fileIds] : [...tabs, ...fileIds]
+      const order: (string | null)[] = hasHome ? [null, ...tabs.map((tab) => tab.id), ...fileIds] : [...tabs.map((tab) => tab.id), ...fileIds]
       const current = activeFile ?? activeTab
       const i = Math.max(0, order.indexOf(current))
       const next = order[(i + (e.shiftKey ? -1 : 1) + order.length) % order.length]
@@ -403,7 +449,11 @@ export default function App(): React.JSX.Element {
   }
 
   const lock = async (): Promise<void> => {
-    await api.lockVault()
+    try {
+      await api.lockVault()
+    } catch {
+      // The web socket may close as the vault locks; still show the lock screen.
+    }
     setConfig(null)
     setStatuses({})
     setCheckResults({})
@@ -418,7 +468,10 @@ export default function App(): React.JSX.Element {
     refreshVault()
   }
 
-  const parkDeviceTab = (deviceId: string): DeviceTabPark | undefined => deviceViews.current[deviceId]?.park()
+  const parkDeviceTab = (tabId: string): DeviceTabPark | undefined => {
+    const park = deviceViews.current[tabId]?.park()
+    return park ? { ...park, tabId } : undefined
+  }
 
   const parkFileTab = (fileId: string): FileTab | undefined => {
     const tab = fileTabsRef.current.find((f) => f.id === fileId)
@@ -459,16 +512,23 @@ export default function App(): React.JSX.Element {
     )
   }
 
-  const openDevices = tabs.map((id) => view.devices.find((d) => d.id === id)).filter((d) => !!d)
+  const openDevices = tabs
+    .map((tab) => {
+      const device = view.devices.find((d) => d.id === tab.deviceId)
+      return device ? { tab, device } : null
+    })
+    .filter((row): row is { tab: OpenDeviceTab; device: NonNullable<(typeof view.devices)[number]> } => !!row)
   const online = view.devices.filter((d) => statuses[d.id]?.state === 'online').length
   const nav = NAV.filter((n) => view.expertMode || !n.expert)
-  const shown: Page = page === 'settings' || nav.some((n) => n.page === page) ? page : 'dashboard'
+  const web = !!window.corralWeb
+  const shown: Page =
+    page === 'settings' && !web ? 'settings' : nav.some((n) => n.page === page) ? page : 'dashboard'
   const currentCampaign = campaigns && selectedCampaign(campaigns, campaignId)
   const showFile = activeFile !== null && fileTabs.some((f) => f.id === activeFile)
   const showHome = hasHome && activeTab === null && !showFile
   const titleTabs: TitleTab[] = [
-    ...openDevices.map((d) => ({
-      id: d.id,
+    ...openDevices.map(({ tab, device: d }) => ({
+      id: tab.id,
       name: d.name,
       host: d.host,
       program: programOf(view, d)?.name,
@@ -523,6 +583,7 @@ export default function App(): React.JSX.Element {
           }}
           onParkDevice={parkDeviceTab}
           onParkFile={parkFileTab}
+          onDuplicate={duplicateTab}
         />
         {hasHome && (
           <div className="home" hidden={!showHome}>
@@ -564,10 +625,12 @@ export default function App(): React.JSX.Element {
                 ))}
               </nav>
               <nav>
-                <button className={shown === 'settings' ? 'active' : ''} title="Settings" onClick={() => showPage('settings')}>
-                  <SettingsIcon />
-                  <span>Settings</span>
-                </button>
+                {!web && (
+                  <button className={shown === 'settings' ? 'active' : ''} title="Settings" onClick={() => showPage('settings')}>
+                    <SettingsIcon />
+                    <span>Settings</span>
+                  </button>
+                )}
                 <button onClick={() => void lock()} title="Lock: disconnect all devices and require the master password">
                   <LockIcon />
                   <span>Lock</span>
@@ -575,7 +638,7 @@ export default function App(): React.JSX.Element {
               </nav>
             </aside>
             <main>
-              {shown === 'settings' && <Settings config={view} onSave={save} />}
+              {shown === 'settings' && !web && <Settings config={view} onSave={save} />}
               {shown === 'campaigns' && (
                 <CampaignsPage
                   config={view}
@@ -605,13 +668,13 @@ export default function App(): React.JSX.Element {
         )}
         {openDevices.length > 0 && (
           <div className="devices" hidden={showHome || showFile}>
-            {openDevices.map((device) => (
+            {openDevices.map(({ tab, device }) => (
               <DeviceView
-                key={device.id}
+                key={tab.id}
                 ref={(handle) => {
-                  deviceViews.current[device.id] = handle
+                  deviceViews.current[tab.id] = handle
                 }}
-                active={device.id === activeTab}
+                active={tab.id === activeTab}
                 device={{ ...device, username: device.username || view.defaultUsername }}
                 status={statuses[device.id]}
                 buttons={view.buttons}
@@ -620,7 +683,7 @@ export default function App(): React.JSX.Element {
                 onSave={save}
                 checkResults={checkResults[device.id]}
                 actionRun={actionRuns[device.id]}
-                restore={deviceParks[device.id] ?? null}
+                restore={deviceParks[tab.id] ?? null}
               />
             ))}
           </div>

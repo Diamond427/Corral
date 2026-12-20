@@ -45,7 +45,7 @@ const api: AppApi = {
   onLocked: (cb) => subscribe('vault:locked', cb),
   onUnlocked: (cb) => subscribe('vault:unlocked', cb),
   previewDeviceTabDrop: () => ipcRenderer.invoke('tabs:target'),
-  dropDeviceTab: (deviceId, park) => ipcRenderer.invoke('tabs:drop', deviceId, park),
+  dropDeviceTab: (tabId, park) => ipcRenderer.invoke('tabs:drop', tabId, park),
   dropFileTab: (file) => ipcRenderer.invoke('tabs:dropFile', file),
   endDeviceTabDrag: () => ipcRenderer.invoke('tabs:dragEnd'),
   onAcceptDeviceTab: (cb) => subscribe<[string, DeviceTabPark | undefined]>('tabs:accept', cb),
@@ -54,7 +54,7 @@ const api: AppApi = {
   popOutFile: (file) => ipcRenderer.invoke('files:popOut', file),
   takeFileSeed: (token) => ipcRenderer.invoke('files:takeSeed', token),
   onSeedFiles: (cb) => subscribe<[FileTab[], string | null]>('tabs:seedFiles', cb),
-  takeDevicePark: (deviceId) => ipcRenderer.invoke('tabs:takeDevicePark', deviceId),
+  takeDevicePark: (tabId) => ipcRenderer.invoke('tabs:takeDevicePark', tabId),
   onDevicePark: (cb) => subscribe<[DeviceTabPark]>('tabs:devicePark', cb),
   getStatuses: () => ipcRenderer.invoke('status:all'),
   onStatus: (cb) => subscribe<[DeviceStatus]>('status:update', cb),
@@ -104,6 +104,9 @@ const api: AppApi = {
   writeRemoteFile: (id, p, data, expectMtime) => ipcRenderer.invoke('files:write', id, p, data, expectMtime),
   uploadFiles: (id, remoteDir, localPaths, onProgress) =>
     withTransferProgress(onProgress, (token) => ipcRenderer.invoke('files:upload', id, remoteDir, localPaths, token)),
+  uploadBrowserFiles: async () => {
+    throw new Error('Use Upload in the Corral app.')
+  },
   pathForFile: (file) => webUtils.getPathForFile(file),
   openLocalPath: (p) => ipcRenderer.invoke('app:openLocalPath', p),
   openShell: (id, cols, rows) => ipcRenderer.invoke('shell:open', id, cols, rows),
@@ -122,7 +125,8 @@ const api: AppApi = {
   exportCatalog: () => ipcRenderer.invoke('catalog:export'),
   readCatalogFile: () => ipcRenderer.invoke('catalog:read'),
   checksFilePath: () => ipcRenderer.invoke('app:checksFilePath'),
-  showChecksFile: () => ipcRenderer.invoke('app:showChecksFile')
+  showChecksFile: () => ipcRenderer.invoke('app:showChecksFile'),
+  webStatus: () => ipcRenderer.invoke('web:status')
 }
 
 contextBridge.exposeInMainWorld('api', api)

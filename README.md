@@ -26,6 +26,10 @@ SSH. Each device runs one **program**, and the program decides which **checks** 
 - Passwords are kept in a vault encrypted with a master password (scrypt + AES-256-GCM); SSH host keys are pinned.
 - **Normal / expert / developer mode**: normal mode only uses programs, checks and actions; expert mode (master
   password required) edits them; developer mode is expert mode plus mock devices.
+- **Web server** (Settings): host Corral on a port so Chrome can open the same UI and control devices. Each
+  browser asks for the master password. The connection is HTTP (not encrypted); use it on a trusted network.
+  The browser copy has no Settings page.
+- Closing the window hides Corral to the notification area. Open it again from the tray icon; Quit there exits.
 
 ## Install
 
@@ -74,6 +78,7 @@ earlier name (`jetson-checks.json`, `%APPDATA%\jetson-manager`) is copied over a
 
 Electron, electron-vite, React, TypeScript, [ssh2](https://github.com/mscdex/ssh2), xterm.js, Monaco,
 electron-builder. The main process (`src/main`) owns SSH, the vault and all runners; the renderer (`src/renderer`)
-talks to it only through `window.api` (`src/preload`). Types shared by both are in `src/shared`.
+talks to it only through `window.api` (`src/preload`, or `webApi.ts` when the page is opened in Chrome). Types
+shared by both are in `src/shared`.
 
 [AGENTS.md](AGENTS.md) has the full design notes, the data model and the testing method.

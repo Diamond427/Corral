@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { mergeImport, parseCatalogText, type ImportPick, type ParsedCatalog } from '../../shared/catalogIo'
 import { isMockHost, nameFromHost } from '../../shared/naming'
-import type { AppConfig, CustomButton, DeviceConfig, MockStatus } from '../../shared/types'
+import type { AppConfig, CustomButton, DeviceConfig, MockStatus, WebStatus } from '../../shared/types'
 import { api, errorText } from './api'
 import ImportCatalogDialog from './ImportCatalogDialog'
 import Modal from './Modal'
@@ -132,6 +132,33 @@ export default function Settings({ config, onSave }: Props): React.JSX.Element {
                 <span className="muted small">show instructions, examples and detailed placeholders</span>
               </Hint>
             </label>
+            <label>Web server</label>
+            <div className="row wrap">
+              <label className="inline">
+                <input
+                  type="checkbox"
+                  checked={!!draft.webServer}
+                  onChange={(e) => setDraft((d) => ({ ...d, webServer: e.target.checked }))}
+                />
+                <span>Host Corral on a port</span>
+              </label>
+              <input
+                className="narrow"
+                type="number"
+                min={1}
+                max={65535}
+                value={draft.webPort || 8787}
+                onChange={(e) => setDraft((d) => ({ ...d, webPort: Math.min(65535, Math.max(1, Number(e.target.value) || 1)) }))}
+              />
+              <Hint>
+                <span className="muted small">
+                  anyone who can reach this PC can open the same Corral UI in Chrome and control devices after the master
+                  password. The connection is not encrypted; use it on a trusted network or put HTTPS in front. Windows may
+                  ask to allow Corral on the network.
+                </span>
+              </Hint>
+            </div>
+            <WebServerStatus enabled={config.webServer} />
             <label>Fast SSH ciphers</label>
             <label className="inline">
               <input
@@ -271,6 +298,49 @@ export default function Settings({ config, onSave }: Props): React.JSX.Element {
 }
 
 const isMock = (d: DeviceConfig): boolean => isMockHost(d.host)
+
+function WebServerStatus({ enabled }: { enabled: boolean }): React.JSX.Element | null {
+  const [status, setStatus] = useState<WebStatus | null>(null)
+  useEffect(() => {
+    let stop = false
+    const load = (): void => {
+      void api.webStatus().then((s) => {
+        if (!stop) setStatus(s)
+      })
+    }
+    load()
+    const timer = setInterval(load, 2000)
+    return () => {
+      stop = true
+      clearInterval(timer)
+    }
+  }, [enabled])
+  if (!status) return null
+  return (
+    <>
+      <label />
+      <div className="row wrap">
+        {status.error ? (
+          <span className="msg-error small">{status.error}</span>
+        ) : status.running ? (
+          <span className="msg-ok small">
+            Running:{' '}
+            {status.urls.map((url, i) => (
+              <span key={url}>
+                {i > 0 ? ' · ' : ''}
+                <a href={url} target="_blank" rel="noreferrer">
+                  {url}
+                </a>
+              </span>
+            ))}
+          </span>
+        ) : (
+          <span className="muted small">{enabled ? 'Not running' : 'Off'}</span>
+        )}
+      </div>
+    </>
+  )
+}
 
 /** Export / import programs, checks and actions as catalog JSON. */
 function CatalogIo({ config, dirty, onSave }: Props & { dirty: boolean }): React.JSX.Element {

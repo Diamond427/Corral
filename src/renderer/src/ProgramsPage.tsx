@@ -18,6 +18,23 @@ export default function ProgramsPage({ config, onSave, onChecks }: Props): React
   const index = useMemo(() => indexChecks(config.checks), [config.checks])
   const actions = useMemo(() => indexActions(programActions(config)), [config])
 
+  const addDialog = dialog && (
+    <ProgramDialog config={config} program={dialog.program} onSave={onSave} onClose={() => setDialog(null)} />
+  )
+
+  if (config.programs.length === 0) {
+    return (
+      <div className="empty">
+        <h2>No programs yet</h2>
+        <Hint>
+          <p>Press the + button to add your first program.</p>
+        </Hint>
+        {addDialog}
+        <Fab label="Add a program" onClick={() => setDialog({})} />
+      </div>
+    )
+  }
+
   return (
     <div className="settings">
       <div className="settings-bar">
@@ -35,8 +52,6 @@ export default function ProgramsPage({ config, onSave, onChecks }: Props): React
           and Actions pages.
         </p>
       </Hint>
-
-      {config.programs.length === 0 && <div className="panel muted">No programs yet.</div>}
 
       <div className="item-list">
         {config.programs.map((p) => {
@@ -67,9 +82,7 @@ export default function ProgramsPage({ config, onSave, onChecks }: Props): React
         })}
       </div>
 
-      {dialog && (
-        <ProgramDialog config={config} program={dialog.program} onSave={onSave} onClose={() => setDialog(null)} />
-      )}
+      {addDialog}
 
       <Fab label="Add a program" onClick={() => setDialog({})} />
     </div>

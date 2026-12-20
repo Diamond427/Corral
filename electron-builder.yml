@@ -5,6 +5,9 @@ directories:
 files:
   - out/**
   - package.json
+  # Tray icon. The window uses the exe icon; the tray loads this file at runtime.
+  - build/icon.ico
+  - build/icon.png
 # Use the Electron already in node_modules (from npm install). Without this, electron-builder
 # downloads it from GitHub on every dist, which fails offline.
 electronDist: node_modules/electron/dist

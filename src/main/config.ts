@@ -18,6 +18,8 @@ interface StoredConfig {
   expertMode: boolean
   /** Prefer faster SSH ciphers for shells and transfers (still encrypted). */
   fastSshCiphers: boolean
+  webServer: boolean
+  webPort: number
   defaultUsername: string
   devices: StoredDevice[]
   buttons: CustomButton[]
@@ -40,6 +42,8 @@ const DEFAULT_CONFIG: StoredConfig = {
   developerMode: false,
   expertMode: false,
   fastSshCiphers: true,
+  webServer: false,
+  webPort: 8787,
   defaultUsername: 'nvidia',
   devices: [],
   buttons: DEFAULT_BUTTONS,
@@ -115,6 +119,8 @@ export function loadConfig(): void {
     expertMode: (hasConfig ? raw.expertMode !== false : DEFAULT_CONFIG.expertMode) || raw.developerMode === true,
     // Missing in older config.json → on (faster AES-GCM / ChaCha20).
     fastSshCiphers: raw.fastSshCiphers !== false,
+    webServer: raw.webServer === true,
+    webPort: Math.min(65535, Math.max(1, Math.round(Number(raw.webPort) || DEFAULT_CONFIG.webPort))),
     defaultUsername: raw.defaultUsername ?? DEFAULT_CONFIG.defaultUsername,
     devices: raw.devices ?? [],
     buttons: raw.buttons ?? DEFAULT_BUTTONS,
@@ -165,6 +171,8 @@ export function getPublicConfig(): AppConfig {
     developerMode: stored.developerMode,
     expertMode: stored.expertMode,
     fastSshCiphers: stored.fastSshCiphers,
+    webServer: stored.webServer,
+    webPort: stored.webPort,
     defaultUsername: stored.defaultUsername,
     hasDefaultPassword: !!secrets?.defaultPassword,
     buttons: stored.buttons,
@@ -196,6 +204,8 @@ export function saveConfig(next: AppConfig): AppConfig {
     developerMode: next.developerMode === true,
     expertMode: next.expertMode === true || next.developerMode === true,
     fastSshCiphers: next.fastSshCiphers !== false,
+    webServer: next.webServer === true,
+    webPort: Math.min(65535, Math.max(1, Math.round(Number(next.webPort) || DEFAULT_CONFIG.webPort))),
     defaultUsername: next.defaultUsername.trim(),
     buttons: next.buttons,
     checks: normalizeChecks(next.checks, (msg) => {

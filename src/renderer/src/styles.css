@@ -293,6 +293,10 @@ a {
   -webkit-app-region: drag;
   transition: box-shadow 0.12s, background-color 0.12s;
 }
+html.web .titlebar {
+  padding-right: 8px;
+  -webkit-app-region: no-drag;
+}
 .titlebar.tab-merge-target {
   background: color-mix(in srgb, var(--ok) 14%, var(--panel));
   box-shadow:
